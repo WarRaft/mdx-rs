@@ -23,7 +23,8 @@ length (80 bytes for a name, 260 for a path), zeros after the text.
 | `TEXS` | textures, 268 bytes each: replaceable id, path, flags      | `Texture` |
 | `GEOS` | geosets, each after its size: `VRTX` `NRMS` `PTYP` `PCNT` `PVTX` `GNDX` `MTGC` `MATS` (each tag, count, items), material, selection group and flags, LOD and its name (after 800), extent, sequence extents, `TANG` and `SKIN` (1100 on), `UVAS` and its `UVBS` sets | `Geoset` |
 | `PIVT` | the nodes' pivots                                          | `[f32; 3]`s |
-| others | `BONE`, `HELP`, `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `GEOA`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
+| `GEOA` | geoset animations, each after its size: alpha, flags, colour, geoset; its tracks (`KGAO` alpha, `KGAC` colour) as bytes, the alpha one read on demand (`alpha_track`, `Model::shown`: is a geoset shown at the start of Stand) | `GeosetAnimation` |
+| others | `BONE`, `HELP`, `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
 
 A layer's first six fields (filter mode, shading, texture, texture
 animation, coordinate set, alpha) are the same in every version; what

@@ -137,6 +137,90 @@ pub struct Geoset {
     pub uv_sets: Vec<Vec<[f32; 2]>>,
 }
 
+/// `GEOA`: a geoset's colour and visibility, static or by its tracks
+/// (`KGAO` alpha, `KGAC` colour), kept as their bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeosetAnimation {
+    pub alpha: f32,
+    /// 1: drop shadow, 2: the colour applies.
+    pub flags: u32,
+    /// Blue, green, red, as the file has it.
+    pub color: [f32; 3],
+    pub geoset_id: u32,
+    pub tracks: Vec<u8>,
+}
+
+/// A track's key: its frame, value and tangents (with Hermite or Bezier
+/// interpolation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Key<T> {
+    pub frame: i32,
+    pub value: T,
+    pub tangents: Option<(T, T)>,
+}
+
+/// An animated value (`KGAO` ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track<T> {
+    /// 0 none, 1 linear, 2 Hermite, 3 Bezier.
+    pub interpolation: u32,
+    /// A global sequence's index, or -1.
+    pub global_sequence: i32,
+    pub keys: Vec<Key<T>>,
+}
+
+impl GeosetAnimation {
+    /// The alpha track (`KGAO`), when it has one.
+    pub fn alpha_track(&self) -> Option<Track<f32>> {
+        let mut r = Reader::new(&self.tracks);
+        while !r.is_empty() {
+            let tag = r.array::<4>().ok()?;
+            let count = r.u32().ok()? as usize;
+            let interpolation = r.u32().ok()?;
+            let global_sequence = r.i32().ok()?;
+            let size = match &tag {
+                b"KGAO" => 4,
+                b"KGAC" => 12,
+                _ => return None,
+            };
+            let tangents = interpolation > 1;
+            if &tag == b"KGAO" {
+                let keys = (0..count)
+                    .map(|_| {
+                        Ok(Key {
+                            frame: r.i32()?,
+                            value: r.f32()?,
+                            tangents: if tangents { Some((r.f32()?, r.f32()?)) } else { None },
+                        })
+                    })
+                    .collect::<BinResult<Vec<_>>>()
+                    .ok()?;
+                return Some(Track { interpolation, global_sequence, keys });
+            }
+            r.bytes(count * (4 + size * if tangents { 3 } else { 1 })).ok()?;
+        }
+        None
+    }
+
+    /// Its alpha at `frame` of a sequence `start..=end` (a global
+    /// sequence's track at its first key): the key at or before it in the
+    /// sequence, else the static alpha. No interpolation: enough to tell
+    /// shown from hidden.
+    pub fn alpha_at(&self, frame: u32, start: u32, end: u32) -> f32 {
+        let Some(track) = self.alpha_track() else { return self.alpha };
+        if track.global_sequence >= 0 {
+            return track.keys.first().map_or(self.alpha, |k| k.value);
+        }
+        let (frame, start, end) = (frame as i64, start as i64, end as i64);
+        track
+            .keys
+            .iter()
+            .rfind(|k| (start..=end).contains(&(k.frame as i64)) && k.frame as i64 <= frame)
+            .or_else(|| track.keys.iter().find(|k| (start..=end).contains(&(k.frame as i64))))
+            .map_or(self.alpha, |k| k.value)
+    }
+}
+
 /// A chunk of the file, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Chunk {
@@ -148,6 +232,7 @@ pub enum Chunk {
     Textures(Vec<Texture>),
     Geosets(Vec<Geoset>),
     Pivots(Vec<[f32; 3]>),
+    GeosetAnimations(Vec<GeosetAnimation>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
     Other { tag: [u8; 4], data: Vec<u8> },
 }
@@ -183,6 +268,17 @@ impl Model {
     getter!(textures, Textures, Texture);
     getter!(geosets, Geosets, Geoset);
     getter!(pivots, Pivots, [f32; 3]);
+    getter!(geoset_animations, GeosetAnimations, GeosetAnimation);
+
+    /// Is geoset `index` shown at the start of the first sequence named
+    /// `name` (any case; `Stand`), or of the first sequence without one?
+    /// Hidden when an animation of it has alpha 0 there.
+    pub fn shown(&self, index: usize, name: &str) -> bool {
+        let seqs = self.sequences();
+        let seq = seqs.iter().find(|s| s.name.text().eq_ignore_ascii_case(name)).or(seqs.first());
+        let (start, end) = seq.map_or((0, 0), |s| (s.start, s.end));
+        self.geoset_animations().iter().filter(|a| a.geoset_id as usize == index).all(|a| a.alpha_at(start, start, end) > 0.0)
+    }
 
     /// The file's bytes.
     pub fn to_bytes(&self) -> BinResult<Vec<u8>> {
@@ -231,6 +327,18 @@ impl Model {
                 Chunk::Pivots(p) => {
                     p.iter().flatten().for_each(|v| body.f32(*v));
                     *b"PIVT"
+                }
+                Chunk::GeosetAnimations(g) => {
+                    for a in g {
+                        let mut aw = Writer::new();
+                        aw.f32(a.alpha);
+                        aw.u32(a.flags);
+                        a.color.iter().for_each(|v| aw.f32(*v));
+                        aw.u32(a.geoset_id);
+                        aw.bytes(&a.tracks);
+                        sized(&mut body, aw);
+                    }
+                    *b"GEOA"
                 }
                 Chunk::Materials(m) => {
                     for m in m {
@@ -363,6 +471,12 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
             b"GLBS" => Chunk::GlobalSequences(items(&mut c, 4, |r| r.u32()).map_err(fail)?),
             b"TEXS" => Chunk::Textures(items(&mut c, 268, texture).map_err(fail)?),
             b"PIVT" => Chunk::Pivots(items(&mut c, 12, vec3).map_err(fail)?),
+            b"GEOA" => Chunk::GeosetAnimations(
+                inclusive(&mut c, |r| {
+                    Ok(GeosetAnimation { alpha: r.f32()?, flags: r.u32()?, color: vec3(r)?, geoset_id: r.u32()?, tracks: r.rest().to_vec() })
+                })
+                .map_err(fail)?,
+            ),
             b"MTLS" => Chunk::Materials(inclusive(&mut c, |r| material(r, version)).map_err(fail)?),
             b"GEOS" => Chunk::Geosets(inclusive(&mut c, |r| read_geoset(r, version)).map_err(fail)?),
             _ => Chunk::Other { tag, data: data.to_vec() },

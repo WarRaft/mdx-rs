@@ -44,6 +44,7 @@ fn model(version: u32) -> Model {
             }]),
             Chunk::Geosets(vec![geoset]),
             Chunk::Other { tag: *b"BONE", data: vec![1, 2, 3] },
+            Chunk::GeosetAnimations(vec![GeosetAnimation { alpha: 1.0, flags: 0, color: [1.0; 3], geoset_id: 0, tracks: alpha_track(&[(0, 0.0), (2000, 1.0)]) }]),
             Chunk::Pivots(vec![[0.0; 3]]),
         ],
     }
@@ -119,4 +120,37 @@ fn corpus() {
         eprintln!("  {f}");
     }
     assert!(read > 0 && failed.is_empty());
+}
+
+/// A `KGAO` track of `keys`, no interpolation.
+fn alpha_track(keys: &[(i32, f32)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.bytes(b"KGAO");
+    w.u32(keys.len() as u32);
+    w.u32(0);
+    w.i32(-1);
+    for (frame, value) in keys {
+        w.i32(*frame);
+        w.f32(*value);
+    }
+    w.into_bytes()
+}
+
+#[test]
+fn a_geoset_hidden_at_the_start_of_stand() {
+    let mut m = model(800);
+    // Hidden at 0 (Stand's start, 0..1000), shown from 2000 on.
+    assert!(!m.shown(0, "Stand"));
+    assert!(m.shown(1, "Stand"), "a geoset no animation names is shown");
+    // A Stand from 2000: shown there.
+    for c in &mut m.chunks {
+        if let Chunk::Sequences(s) = c {
+            s[0].start = 2000;
+            s[0].end = 3000;
+        }
+    }
+    assert!(m.shown(0, "stand"));
+    let a = &m.geoset_animations()[0];
+    assert_eq!(a.alpha_track().unwrap().keys.len(), 2);
+    assert_eq!(a.alpha_at(2500, 2000, 3000), 1.0);
 }
