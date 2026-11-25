@@ -1,0 +1,51 @@
+//! `mdx-rs`: checks models and says what's in them. See `usage`.
+
+use std::process::ExitCode;
+
+fn usage() {
+    eprintln!("usage: mdx-rs <model.mdx>...   read each, write it back, compare; say what's in it");
+}
+
+fn check(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let m = mdx_rs::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let back = m.to_bytes().map_err(|e| format!("{path}: {e}"))?;
+    if back != bytes {
+        return Err(format!("{path}: read, but written back differently"));
+    }
+    let name = m.info().map(|i| i.name.text()).unwrap_or_default();
+    let vertices: usize = m.geosets().iter().map(|g| g.vertices.len()).sum();
+    let triangles: usize = m.geosets().iter().map(|g| g.faces.len() / 3).sum();
+    let textures: Vec<String> = m
+        .textures()
+        .iter()
+        .map(|t| if t.replaceable_id != 0 { format!("replaceable {}", t.replaceable_id) } else { t.path.text() })
+        .collect();
+    Ok(format!(
+        "{path}: \"{name}\", version {}, {} geosets ({vertices} vertices, {triangles} triangles), {} materials, textures: {}, sequences: {}",
+        m.version(),
+        m.geosets().len(),
+        m.materials().len(),
+        textures.join(", "),
+        m.sequences().iter().map(|s| s.name.text()).collect::<Vec<_>>().join(", ")
+    ))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+        return ExitCode::from(2);
+    }
+    let mut ok = true;
+    for path in &args {
+        match check(path) {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                eprintln!("{e}");
+                ok = false;
+            }
+        }
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

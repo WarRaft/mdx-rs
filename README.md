@@ -1,1 +1,64 @@
 # mdx-rs
+
+Reader and writer for Warcraft III models, `.mdx`. A library and a small
+CLI; the [wc3-rs](../wc3-rs) World Editor draws cliffs, doodads and units
+with it.
+
+Every model of the game's archives (1.26a: 3320 files) reads and writes
+back byte for byte.
+
+## Format
+
+`MDLX`, then chunks to the end of the file, each a four-letter tag, a
+`u32` size and that many bytes. Little-endian; strings have a fixed
+length (80 bytes for a name, 260 for a path), zeros after the text.
+
+| chunk  | what                                                       | read as |
+|--------|------------------------------------------------------------|---------|
+| `VERS` | the version: 800 (classic), 900, 1000, 1100 and later (Reforged) | `Chunk::Version` |
+| `MODL` | name, animation file, extent, blend time                   | `Info` |
+| `SEQS` | animations, 132 bytes each: name, frames, speed, flags, rarity, sync point, extent | `Sequence` |
+| `GLBS` | global sequences' lengths                                  | `u32`s |
+| `MTLS` | materials, each after its size (counting itself): priority plane, flags, the shader's name (900 and 1000 only), `LAYS` and its layers | `Material`, `Layer` |
+| `TEXS` | textures, 268 bytes each: replaceable id, path, flags      | `Texture` |
+| `GEOS` | geosets, each after its size: `VRTX` `NRMS` `PTYP` `PCNT` `PVTX` `GNDX` `MTGC` `MATS` (each tag, count, items), material, selection group and flags, LOD and its name (after 800), extent, sequence extents, `TANG` and `SKIN` (1100 on), `UVAS` and its `UVBS` sets | `Geoset` |
+| `PIVT` | the nodes' pivots                                          | `[f32; 3]`s |
+| others | `BONE`, `HELP`, `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `GEOA`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
+
+A layer's first six fields (filter mode, shading, texture, texture
+animation, coordinate set, alpha) are the same in every version; what
+follows them (emissive gain, fresnel, 1100's textures by slot, the
+tracks) is kept as bytes.
+
+A model's texture with an empty path and a replaceable id is the game's
+own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
+models), 31-37 the trees'.
+
+Next: the nodes (`BONE`, `HELP` ...) and their tracks, for animation;
+MDL, the text form.
+
+## Library
+
+```rust
+let model = mdx_rs::parse(&std::fs::read("CliffsAAAB0.mdx")?)?;
+for g in model.geosets() {
+    println!("{} vertices, {} triangles", g.vertices.len(), g.faces.len() / 3);
+}
+let bytes = model.to_bytes()?; // as it was
+```
+
+## CLI
+
+```sh
+mdx-rs Footman.mdx   # read, write back, compare; what's in it
+```
+
+## Tests
+
+```sh
+cargo test
+MDX_GAME=<game folder> cargo test --release corpus -- --ignored
+```
+
+The corpus test reads every `.mdx` in the folder's `War3.mpq`,
+`War3x.mpq` and `War3Patch.mpq`.

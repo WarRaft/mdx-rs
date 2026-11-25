@@ -1,0 +1,21 @@
+[package]
+name = "mdx-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Reader and writer for Warcraft III models (.mdx): geosets, materials, textures, sequences, every other chunk kept as it is"
+license = "CC0-1.0"
+
+[[bin]]
+name = "mdx-rs"
+path = "src/main.rs"
+
+[lib]
+name = "mdx_rs"
+path = "src/lib.rs"
+
+[dependencies]
+parser-rs = { path = "../parser-rs" }
+
+[dev-dependencies]
+# The corpus test reads the game's models from its archives.
+storm-rs = { path = "../storm-rs" }

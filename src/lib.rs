@@ -1,0 +1,559 @@
+//! Warcraft III models, `.mdx`: a binary file of chunks, each a four-letter
+//! tag and a size. See the README for the format.
+//!
+//! [`parse`] reads every chunk in its order: the ones this crate knows
+//! into their fields ([`Chunk`]), every other one as its bytes, so
+//! [`Model::to_bytes`] writes the file back as it was, and a change to a
+//! field writes just that.
+
+use parser_rs::bin::{BinError, BinResult, Reader, Writer};
+
+/// The versions known: 800 (Reign of Chaos, The Frozen Throne), 900 and
+/// 1000 (Reforged's first: a material's shader name, a layer's emissive
+/// gain, then fresnel), 1100 and later (Reforged: a layer's textures by
+/// slot, a geoset's tangents and skin).
+pub const MAGIC: [u8; 4] = *b"MDLX";
+
+/// A string of a fixed length, as the file has it: its bytes, zeros after
+/// the text (and whatever the tool that wrote it left after them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixed(pub Vec<u8>);
+
+impl Fixed {
+    /// `text` in `len` bytes, zeros after; cut if longer.
+    pub fn new(text: &str, len: usize) -> Fixed {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.resize(len, 0);
+        Fixed(bytes)
+    }
+
+    /// The text: up to the first zero, invalid UTF-8 replaced.
+    pub fn text(&self) -> String {
+        let end = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
+        String::from_utf8_lossy(&self.0[..end]).into_owned()
+    }
+}
+
+/// A bounding sphere's radius and a box.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Extent {
+    pub radius: f32,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+/// `MODL`: the model's name, its animation file, extent, blend time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Info {
+    pub name: Fixed,
+    pub animation_file: Fixed,
+    pub extent: Extent,
+    pub blend_time: u32,
+}
+
+/// `SEQS`: an animation, its frames `start..end`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sequence {
+    pub name: Fixed,
+    pub start: u32,
+    pub end: u32,
+    pub move_speed: f32,
+    /// 1: doesn't loop.
+    pub flags: u32,
+    pub rarity: f32,
+    pub sync_point: u32,
+    pub extent: Extent,
+}
+
+/// `TEXS`: a texture: a file, or (with an empty path) a replaceable one,
+/// the game's by its id (1 team colour, 2 team glow, 11 cliff, 31-37
+/// trees ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Texture {
+    pub replaceable_id: u32,
+    pub path: Fixed,
+    /// 1 wrap width, 2 wrap height.
+    pub flags: u32,
+}
+
+/// A material's layer: its fields every version has, then the rest as
+/// it is (later versions' fields, its tracks).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    /// 0 none, 1 transparent, 2 blend, 3 additive, 4 add alpha, 5
+    /// modulate, 6 modulate 2x.
+    pub filter_mode: u32,
+    /// 1 unshaded, 2 sphere environment map, 16 two-sided, 32 unfogged,
+    /// 64 no depth test, 128 no depth set.
+    pub shading: u32,
+    /// The texture (an index into `TEXS`); from 1100 on, the first of the
+    /// layer's textures says it as well.
+    pub texture_id: u32,
+    pub texture_animation_id: u32,
+    pub coord_id: u32,
+    pub alpha: f32,
+    pub rest: Vec<u8>,
+}
+
+/// `MTLS`: a material, its layers drawn in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Material {
+    pub priority_plane: i32,
+    pub flags: u32,
+    /// 900 and 1000: the shader's name (80 bytes).
+    pub shader: Option<Fixed>,
+    pub layers: Vec<Layer>,
+}
+
+/// `GEOS`: a mesh.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Geoset {
+    pub vertices: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// The kinds of the face groups (4: triangles).
+    pub face_types: Vec<u32>,
+    /// Each face group's index count.
+    pub face_groups: Vec<u32>,
+    /// Triangles: three vertex indices each.
+    pub faces: Vec<u16>,
+    /// Each vertex's matrix group.
+    pub vertex_groups: Vec<u8>,
+    /// Each matrix group's size, then the bones of them all.
+    pub matrix_groups: Vec<u32>,
+    pub matrix_indices: Vec<u32>,
+    pub material_id: u32,
+    pub selection_group: u32,
+    /// 4: unselectable.
+    pub selection_flags: u32,
+    /// After 800: its level of detail and its name (80 bytes).
+    pub lod: Option<(u32, Fixed)>,
+    pub extent: Extent,
+    pub sequence_extents: Vec<Extent>,
+    /// `TANG`, from 1100.
+    pub tangents: Option<Vec<[f32; 4]>>,
+    /// `SKIN`, from 1100: bytes per vertex (bones and weights).
+    pub skin: Option<Vec<u8>>,
+    /// `UVAS`: the texture coordinate sets, each a pair per vertex.
+    pub uv_sets: Vec<Vec<[f32; 2]>>,
+}
+
+/// A chunk of the file, in its order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Chunk {
+    Version(u32),
+    Info(Info),
+    Sequences(Vec<Sequence>),
+    GlobalSequences(Vec<u32>),
+    Materials(Vec<Material>),
+    Textures(Vec<Texture>),
+    Geosets(Vec<Geoset>),
+    Pivots(Vec<[f32; 3]>),
+    /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
+    Other { tag: [u8; 4], data: Vec<u8> },
+}
+
+/// A whole model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    pub chunks: Vec<Chunk>,
+}
+
+macro_rules! getter {
+    ($name:ident, $variant:ident, $ty:ty) => {
+        /// The chunk's items; none without it.
+        pub fn $name(&self) -> &[$ty] {
+            self.chunks.iter().find_map(|c| if let Chunk::$variant(v) = c { Some(v.as_slice()) } else { None }).unwrap_or(&[])
+        }
+    };
+}
+
+impl Model {
+    /// `VERS`; 800 without it.
+    pub fn version(&self) -> u32 {
+        self.chunks.iter().find_map(|c| if let Chunk::Version(v) = c { Some(*v) } else { None }).unwrap_or(800)
+    }
+
+    pub fn info(&self) -> Option<&Info> {
+        self.chunks.iter().find_map(|c| if let Chunk::Info(i) = c { Some(i) } else { None })
+    }
+
+    getter!(sequences, Sequences, Sequence);
+    getter!(global_sequences, GlobalSequences, u32);
+    getter!(materials, Materials, Material);
+    getter!(textures, Textures, Texture);
+    getter!(geosets, Geosets, Geoset);
+    getter!(pivots, Pivots, [f32; 3]);
+
+    /// The file's bytes.
+    pub fn to_bytes(&self) -> BinResult<Vec<u8>> {
+        let version = self.version();
+        let mut w = Writer::new();
+        w.bytes(&MAGIC);
+        for chunk in &self.chunks {
+            let mut body = Writer::new();
+            let tag: [u8; 4] = match chunk {
+                Chunk::Version(v) => {
+                    body.u32(*v);
+                    *b"VERS"
+                }
+                Chunk::Info(i) => {
+                    body.bytes(&i.name.0);
+                    body.bytes(&i.animation_file.0);
+                    extent(&mut body, &i.extent);
+                    body.u32(i.blend_time);
+                    *b"MODL"
+                }
+                Chunk::Sequences(seqs) => {
+                    for s in seqs {
+                        body.bytes(&s.name.0);
+                        body.u32(s.start);
+                        body.u32(s.end);
+                        body.f32(s.move_speed);
+                        body.u32(s.flags);
+                        body.f32(s.rarity);
+                        body.u32(s.sync_point);
+                        extent(&mut body, &s.extent);
+                    }
+                    *b"SEQS"
+                }
+                Chunk::GlobalSequences(g) => {
+                    g.iter().for_each(|v| body.u32(*v));
+                    *b"GLBS"
+                }
+                Chunk::Textures(t) => {
+                    for t in t {
+                        body.u32(t.replaceable_id);
+                        body.bytes(&t.path.0);
+                        body.u32(t.flags);
+                    }
+                    *b"TEXS"
+                }
+                Chunk::Pivots(p) => {
+                    p.iter().flatten().for_each(|v| body.f32(*v));
+                    *b"PIVT"
+                }
+                Chunk::Materials(m) => {
+                    for m in m {
+                        let mut mw = Writer::new();
+                        mw.i32(m.priority_plane);
+                        mw.u32(m.flags);
+                        if let Some(s) = &m.shader {
+                            mw.bytes(&s.0);
+                        }
+                        mw.bytes(b"LAYS");
+                        mw.u32(m.layers.len() as u32);
+                        for l in &m.layers {
+                            let mut lw = Writer::new();
+                            lw.u32(l.filter_mode);
+                            lw.u32(l.shading);
+                            lw.u32(l.texture_id);
+                            lw.u32(l.texture_animation_id);
+                            lw.u32(l.coord_id);
+                            lw.f32(l.alpha);
+                            lw.bytes(&l.rest);
+                            sized(&mut mw, lw);
+                        }
+                        sized(&mut body, mw);
+                    }
+                    *b"MTLS"
+                }
+                Chunk::Geosets(g) => {
+                    for g in g {
+                        sized(&mut body, geoset(g, version));
+                    }
+                    *b"GEOS"
+                }
+                Chunk::Other { tag, data } => {
+                    body.bytes(data);
+                    *tag
+                }
+            };
+            w.bytes(&tag);
+            w.u32(body.len() as u32);
+            w.bytes(&body.into_bytes());
+        }
+        Ok(w.into_bytes())
+    }
+}
+
+/// `inner`, after its size counting the size itself (an "inclusive"
+/// size, as materials, layers and geosets have).
+fn sized(w: &mut Writer, inner: Writer) {
+    w.u32(inner.len() as u32 + 4);
+    w.bytes(&inner.into_bytes());
+}
+
+fn extent(w: &mut Writer, e: &Extent) {
+    w.f32(e.radius);
+    e.min.iter().chain(&e.max).for_each(|v| w.f32(*v));
+}
+
+fn geoset(g: &Geoset, version: u32) -> Writer {
+    let mut w = Writer::new();
+    let tagged = |w: &mut Writer, tag: &[u8; 4], n: usize| {
+        w.bytes(tag);
+        w.u32(n as u32);
+    };
+    tagged(&mut w, b"VRTX", g.vertices.len());
+    g.vertices.iter().flatten().for_each(|v| w.f32(*v));
+    tagged(&mut w, b"NRMS", g.normals.len());
+    g.normals.iter().flatten().for_each(|v| w.f32(*v));
+    tagged(&mut w, b"PTYP", g.face_types.len());
+    g.face_types.iter().for_each(|v| w.u32(*v));
+    tagged(&mut w, b"PCNT", g.face_groups.len());
+    g.face_groups.iter().for_each(|v| w.u32(*v));
+    tagged(&mut w, b"PVTX", g.faces.len());
+    g.faces.iter().for_each(|v| w.u16(*v));
+    tagged(&mut w, b"GNDX", g.vertex_groups.len());
+    w.bytes(&g.vertex_groups);
+    tagged(&mut w, b"MTGC", g.matrix_groups.len());
+    g.matrix_groups.iter().for_each(|v| w.u32(*v));
+    tagged(&mut w, b"MATS", g.matrix_indices.len());
+    g.matrix_indices.iter().for_each(|v| w.u32(*v));
+    w.u32(g.material_id);
+    w.u32(g.selection_group);
+    w.u32(g.selection_flags);
+    if version > 800
+        && let Some((lod, name)) = &g.lod
+    {
+        w.u32(*lod);
+        w.bytes(&name.0);
+    }
+    extent(&mut w, &g.extent);
+    w.u32(g.sequence_extents.len() as u32);
+    g.sequence_extents.iter().for_each(|e| extent(&mut w, e));
+    if let Some(t) = &g.tangents {
+        tagged(&mut w, b"TANG", t.len());
+        t.iter().flatten().for_each(|v| w.f32(*v));
+    }
+    if let Some(s) = &g.skin {
+        tagged(&mut w, b"SKIN", s.len());
+        w.bytes(s);
+    }
+    tagged(&mut w, b"UVAS", g.uv_sets.len());
+    for set in &g.uv_sets {
+        tagged(&mut w, b"UVBS", set.len());
+        set.iter().flatten().for_each(|v| w.f32(*v));
+    }
+    w
+}
+
+/// Reads a model.
+pub fn parse(bytes: &[u8]) -> BinResult<Model> {
+    let mut r = Reader::new(bytes);
+    if r.array::<4>()? != MAGIC {
+        return Err(BinError::new(0, "not a model: it doesn't start with MDLX"));
+    }
+    let mut chunks = Vec::new();
+    let mut version = 800;
+    while !r.is_empty() {
+        let at = r.pos();
+        let tag = r.array::<4>()?;
+        let size = r.u32()? as usize;
+        let data = r.bytes(size).map_err(|_| BinError::new(at, format!("chunk {} of {size} bytes runs past the end", show(&tag))))?;
+        let mut c = Reader::new(data);
+        let fail = |e: BinError| BinError::new(at + 8 + e.offset, format!("{}: {}", show(&tag), e.message));
+        let chunk = match &tag {
+            b"VERS" => {
+                version = c.u32().map_err(fail)?;
+                Chunk::Version(version)
+            }
+            b"MODL" => Chunk::Info(info(&mut c).map_err(fail)?),
+            b"SEQS" => Chunk::Sequences(items(&mut c, 132, sequence).map_err(fail)?),
+            b"GLBS" => Chunk::GlobalSequences(items(&mut c, 4, |r| r.u32()).map_err(fail)?),
+            b"TEXS" => Chunk::Textures(items(&mut c, 268, texture).map_err(fail)?),
+            b"PIVT" => Chunk::Pivots(items(&mut c, 12, vec3).map_err(fail)?),
+            b"MTLS" => Chunk::Materials(inclusive(&mut c, |r| material(r, version)).map_err(fail)?),
+            b"GEOS" => Chunk::Geosets(inclusive(&mut c, |r| read_geoset(r, version)).map_err(fail)?),
+            _ => Chunk::Other { tag, data: data.to_vec() },
+        };
+        chunks.push(chunk);
+    }
+    Ok(Model { chunks })
+}
+
+fn show(tag: &[u8; 4]) -> String {
+    String::from_utf8_lossy(tag).into_owned()
+}
+
+fn fixed(r: &mut Reader, n: usize) -> BinResult<Fixed> {
+    Ok(Fixed(r.bytes(n)?.to_vec()))
+}
+
+fn vec3(r: &mut Reader) -> BinResult<[f32; 3]> {
+    Ok([r.f32()?, r.f32()?, r.f32()?])
+}
+
+fn read_extent(r: &mut Reader) -> BinResult<Extent> {
+    Ok(Extent { radius: r.f32()?, min: vec3(r)?, max: vec3(r)? })
+}
+
+fn info(r: &mut Reader) -> BinResult<Info> {
+    Ok(Info { name: fixed(r, 80)?, animation_file: fixed(r, 260)?, extent: read_extent(r)?, blend_time: r.u32()? })
+}
+
+fn sequence(r: &mut Reader) -> BinResult<Sequence> {
+    Ok(Sequence {
+        name: fixed(r, 80)?,
+        start: r.u32()?,
+        end: r.u32()?,
+        move_speed: r.f32()?,
+        flags: r.u32()?,
+        rarity: r.f32()?,
+        sync_point: r.u32()?,
+        extent: read_extent(r)?,
+    })
+}
+
+fn texture(r: &mut Reader) -> BinResult<Texture> {
+    Ok(Texture { replaceable_id: r.u32()?, path: fixed(r, 260)?, flags: r.u32()? })
+}
+
+/// Items of `size` bytes filling the chunk.
+fn items<T>(r: &mut Reader, size: usize, item: impl Fn(&mut Reader) -> BinResult<T>) -> BinResult<Vec<T>> {
+    if !r.remaining().is_multiple_of(size) {
+        return Err(r.error(format!("{} bytes, not items of {size}", r.remaining())));
+    }
+    let mut out = Vec::new();
+    while !r.is_empty() {
+        out.push(item(r)?);
+    }
+    Ok(out)
+}
+
+/// Items each after its inclusive size, filling the chunk; each read
+/// from its own bytes.
+fn inclusive<T>(r: &mut Reader, item: impl Fn(&mut Reader) -> BinResult<T>) -> BinResult<Vec<T>> {
+    let mut out = Vec::new();
+    while !r.is_empty() {
+        let at = r.pos();
+        let size = r.u32()? as usize;
+        if size < 4 {
+            return Err(BinError::new(at, format!("an item of {size} bytes")));
+        }
+        let body = r.bytes(size - 4)?;
+        let mut ir = Reader::new(body);
+        let value = item(&mut ir).map_err(|e| BinError::new(at + 4 + e.offset, e.message))?;
+        if !ir.is_empty() {
+            return Err(BinError::new(at + 4 + ir.pos(), format!("{} bytes left in an item", ir.remaining())));
+        }
+        out.push(value);
+    }
+    Ok(out)
+}
+
+fn material(r: &mut Reader, version: u32) -> BinResult<Material> {
+    let priority_plane = r.i32()?;
+    let flags = r.u32()?;
+    let shader = if version == 900 || version == 1000 { Some(fixed(r, 80)?) } else { None };
+    if &r.array::<4>()? != b"LAYS" {
+        return Err(r.error("LAYS expected"));
+    }
+    let count = r.u32()? as usize;
+    let mut layers = Vec::new();
+    for _ in 0..count {
+        let at = r.pos();
+        let size = r.u32()? as usize;
+        if size < 28 {
+            return Err(BinError::new(at, format!("a layer of {size} bytes")));
+        }
+        let mut l = Reader::new(r.bytes(size - 4)?);
+        layers.push(Layer {
+            filter_mode: l.u32()?,
+            shading: l.u32()?,
+            texture_id: l.u32()?,
+            texture_animation_id: l.u32()?,
+            coord_id: l.u32()?,
+            alpha: l.f32()?,
+            rest: l.rest().to_vec(),
+        });
+    }
+    Ok(Material { priority_plane, flags, shader, layers })
+}
+
+fn tag(r: &mut Reader, expected: &[u8; 4]) -> BinResult<usize> {
+    let at = r.pos();
+    let got = r.array::<4>()?;
+    if &got != expected {
+        return Err(BinError::new(at, format!("{} expected, {} found", show(expected), show(&got))));
+    }
+    Ok(r.u32()? as usize)
+}
+
+fn many<T>(r: &mut Reader, n: usize, size: usize, item: impl Fn(&mut Reader) -> BinResult<T>) -> BinResult<Vec<T>> {
+    if r.remaining() < n.saturating_mul(size) {
+        return Err(r.error(format!("{n} items of {size} bytes don't fit")));
+    }
+    (0..n).map(|_| item(r)).collect()
+}
+
+fn read_geoset(r: &mut Reader, version: u32) -> BinResult<Geoset> {
+    let n = tag(r, b"VRTX")?;
+    let vertices = many(r, n, 12, vec3)?;
+    let n = tag(r, b"NRMS")?;
+    let normals = many(r, n, 12, vec3)?;
+    let n = tag(r, b"PTYP")?;
+    let face_types = many(r, n, 4, |r| r.u32())?;
+    let n = tag(r, b"PCNT")?;
+    let face_groups = many(r, n, 4, |r| r.u32())?;
+    let n = tag(r, b"PVTX")?;
+    let faces = many(r, n, 2, |r| r.u16())?;
+    let n = tag(r, b"GNDX")?;
+    let vertex_groups = r.bytes(n)?.to_vec();
+    let n = tag(r, b"MTGC")?;
+    let matrix_groups = many(r, n, 4, |r| r.u32())?;
+    let n = tag(r, b"MATS")?;
+    let matrix_indices = many(r, n, 4, |r| r.u32())?;
+    let material_id = r.u32()?;
+    let selection_group = r.u32()?;
+    let selection_flags = r.u32()?;
+    let lod = if version > 800 { Some((r.u32()?, fixed(r, 80)?)) } else { None };
+    let extent = read_extent(r)?;
+    let n = r.u32()? as usize;
+    let sequence_extents = many(r, n, 28, read_extent)?;
+    let mut next = r.array::<4>()?;
+    let mut tangents = None;
+    let mut skin = None;
+    if &next == b"TANG" {
+        let n = r.u32()? as usize;
+        tangents = Some(many(r, n, 16, |r| Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]))?);
+        next = r.array::<4>()?;
+    }
+    if &next == b"SKIN" {
+        let n = r.u32()? as usize;
+        skin = Some(r.bytes(n)?.to_vec());
+        next = r.array::<4>()?;
+    }
+    if &next != b"UVAS" {
+        return Err(r.error(format!("UVAS expected, {} found", show(&next))));
+    }
+    let sets = r.u32()? as usize;
+    let mut uv_sets = Vec::new();
+    for _ in 0..sets {
+        let n = tag(r, b"UVBS")?;
+        uv_sets.push(many(r, n, 8, |r| Ok([r.f32()?, r.f32()?]))?);
+    }
+    Ok(Geoset {
+        vertices,
+        normals,
+        face_types,
+        face_groups,
+        faces,
+        vertex_groups,
+        matrix_groups,
+        matrix_indices,
+        material_id,
+        selection_group,
+        selection_flags,
+        lod,
+        extent,
+        sequence_extents,
+        tangents,
+        skin,
+        uv_sets,
+    })
+}
+
+#[cfg(test)]
+#[path = "lib.test.rs"]
+mod tests;
