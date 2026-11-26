@@ -177,3 +177,80 @@ fn a_geoset_hidden_at_the_start_of_stand() {
     assert_eq!(a.alpha_track().unwrap().keys.len(), 2);
     assert_eq!(a.alpha_at(2500, 2000, 3000), 1.0);
 }
+
+/// Reforged's models (`CASC_GAME`, a Reforged install; ignored): each
+/// version's count, read and written back, and what fails, grouped.
+#[test]
+#[ignore]
+fn reforged_corpus() {
+    let Some(game) = std::env::var_os("CASC_GAME") else { return };
+    let s = casc_rs::Storage::open(std::path::Path::new(&game)).unwrap();
+    let mut versions: std::collections::BTreeMap<u32, (usize, usize, usize)> = Default::default();
+    let mut errors: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    for e in &s.entries {
+        if !e.name.to_ascii_lowercase().ends_with(".mdx") || !s.has(&e.name) {
+            continue;
+        }
+        let Ok(bytes) = s.read(&e.name) else { continue };
+        let version = if bytes.len() > 16 && &bytes[4..8] == b"VERS" { u32::from_le_bytes(bytes[12..16].try_into().unwrap()) } else { 0 };
+        let v = versions.entry(version).or_default();
+        v.0 += 1;
+        match parse(&bytes) {
+            Ok(m) => {
+                v.1 += 1;
+                if m.to_bytes().unwrap() == bytes {
+                    v.2 += 1;
+                }
+                // Each layer's textures by slot; each skin a vertex's.
+                for l in m.materials().iter().flat_map(|mat| &mat.layers) {
+                    if l.textures(version).is_none_or(|t| t.is_empty()) {
+                        errors.entry(format!("v{version} a layer's textures not read")).or_insert((0, e.name.clone())).0 += 1;
+                    }
+                }
+                for g in m.geosets() {
+                    if g.skin_of(version).is_some_and(|s| s.len() != g.vertices.len()) {
+                        errors.entry(format!("v{version} a skin not a vertex's each")).or_insert((0, e.name.clone())).0 += 1;
+                    }
+                }
+            }
+            Err(err) => {
+                let text = err.to_string();
+                let key = text.split(" (at ").next().unwrap_or(&text).chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+                let x = errors.entry(format!("v{version} {key}")).or_insert((0, e.name.clone()));
+                x.0 += 1;
+            }
+        }
+    }
+    for (v, (n, read, same)) in &versions {
+        eprintln!("version {v}: {n} models, {read} read, {same} written back the same");
+    }
+    for (k, (n, ex)) in &errors {
+        eprintln!("{n:6} {k}  e.g. {ex}");
+    }
+}
+
+
+#[test]
+fn a_reforged_layers_textures_by_slot_and_a_skin() {
+    // Emissive gain, fresnel colour, opacity, team colour; shader 1; two
+    // textures: 3 in slot 0, 4 in slot 1 (a KMTF of one key: 7).
+    let mut rest = Vec::new();
+    for v in [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0] {
+        rest.extend(v.to_le_bytes());
+    }
+    for v in [1u32, 2, 3, 0, 4, 1] {
+        rest.extend(v.to_le_bytes());
+    }
+    rest.extend(b"KMTF");
+    for v in [1u32, 0, u32::MAX, 0, 7] {
+        rest.extend(v.to_le_bytes());
+    }
+    let layer = Layer { filter_mode: 0, shading: 0, texture_id: 0, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest };
+    assert_eq!(layer.textures(1800).unwrap(), [SlotTexture { slot: 0, texture_id: 3 }, SlotTexture { slot: 1, texture_id: 7 }]);
+    assert_eq!((layer.diffuse(1800), layer.diffuse(800)), (3, 0));
+    assert!(layer.textures(800).is_none());
+    // A skin: a byte an entry up to 1300, two from 1400.
+    let g = Geoset { skin: Some((0..16u8).collect()), ..Default::default() };
+    assert_eq!(g.skin_of(1100).unwrap(), [[0, 1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14, 15]]);
+    assert_eq!(g.skin_of(1800).unwrap(), [[0x0100, 0x0302, 0x0504, 0x0706, 0x0908, 0x0b0a, 0x0d0c, 0x0f0e]]);
+}

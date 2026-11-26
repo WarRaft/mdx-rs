@@ -131,7 +131,9 @@ pub struct Geoset {
     pub sequence_extents: Vec<Extent>,
     /// `TANG`, from 1100.
     pub tangents: Option<Vec<[f32; 4]>>,
-    /// `SKIN`, from 1100: bytes per vertex (bones and weights).
+    /// `SKIN`, from 1100: each vertex's bones and weights, 8 entries a
+    /// vertex (four bones, four weights): a byte each up to 1300, two
+    /// bytes (`u16`) each from 1400. Kept as the file's bytes.
     pub skin: Option<Vec<u8>>,
     /// `UVAS`: the texture coordinate sets, each a pair per vertex.
     pub uv_sets: Vec<Vec<[f32; 2]>>,
@@ -167,6 +169,69 @@ pub struct Track<T> {
     /// A global sequence's index, or -1.
     pub global_sequence: i32,
     pub keys: Vec<Key<T>>,
+}
+
+/// A layer's texture from 1100 on: its slot (0 diffuse, 1 normal, 2
+/// ORM, 3 emissive, 4 team colour, 5 reflections) and its `TEXS` index
+/// (when `KMTF` animates it, the track's first key's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotTexture {
+    pub slot: u32,
+    pub texture_id: u32,
+}
+
+impl Layer {
+    /// From 1100 on: after alpha, emissive gain, fresnel colour, opacity
+    /// and team colour (six `f32`), the shader (`u32`), then the textures,
+    /// each its `TEXS` index, slot and maybe a `KMTF` track; `None`
+    /// before 1100 or when the rest doesn't read so.
+    pub fn textures(&self, version: u32) -> Option<Vec<SlotTexture>> {
+        if version < 1100 {
+            return None;
+        }
+        let mut r = Reader::new(&self.rest);
+        r.bytes(24).ok()?;
+        let _shader = r.u32().ok()?;
+        let n = r.u32().ok()? as usize;
+        let mut out = Vec::with_capacity(n.min(16));
+        for _ in 0..n {
+            let mut texture_id = r.u32().ok()?;
+            let slot = r.u32().ok()?;
+            // A `KMTF` track after it, looked at without reading on.
+            let at = self.rest.len() - r.remaining();
+            if self.rest[at..].starts_with(b"KMTF") {
+                r.bytes(4).ok()?;
+                let track = Track::<u32>::read(&mut r).ok()?;
+                if let Some(k) = track.keys.first() {
+                    texture_id = k.value;
+                }
+            }
+            out.push(SlotTexture { slot, texture_id });
+        }
+        Some(out)
+    }
+
+    /// The texture a layer is drawn with in SD: its `texture_id`, from
+    /// 1100 on its diffuse slot's (0), else its first.
+    pub fn diffuse(&self, version: u32) -> u32 {
+        match self.textures(version) {
+            Some(t) => t.iter().find(|t| t.slot == 0).or(t.first()).map_or(self.texture_id, |t| t.texture_id),
+            None => self.texture_id,
+        }
+    }
+}
+
+impl Geoset {
+    /// `SKIN` as each vertex's four bones (node ids) and four weights
+    /// (out of 255): a byte an entry up to 1300, two from 1400; `None`
+    /// without one.
+    pub fn skin_of(&self, version: u32) -> Option<Vec<[u16; 8]>> {
+        let b = self.skin.as_ref()?;
+        let wide = version >= 1400;
+        let entry = |i: usize| if wide { u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) } else { b[i] as u16 };
+        let n = b.len() / if wide { 2 } else { 1 } / 8;
+        Some((0..n).map(|v| std::array::from_fn(|k| entry(v * 8 + k))).collect())
+    }
 }
 
 impl GeosetAnimation {
@@ -928,7 +993,7 @@ fn geoset(g: &Geoset, version: u32) -> Writer {
         t.iter().flatten().for_each(|v| w.f32(*v));
     }
     if let Some(s) = &g.skin {
-        tagged(&mut w, b"SKIN", s.len());
+        tagged(&mut w, b"SKIN", s.len() / if version >= 1400 { 2 } else { 1 });
         w.bytes(s);
     }
     tagged(&mut w, b"UVAS", g.uv_sets.len());
@@ -1177,7 +1242,8 @@ fn read_geoset(r: &mut Reader, version: u32) -> BinResult<Geoset> {
         next = r.array::<4>()?;
     }
     if &next == b"SKIN" {
-        let n = r.u32()? as usize;
+        // Entries: a byte each, two from 1400.
+        let n = r.u32()? as usize * if version >= 1400 { 2 } else { 1 };
         skin = Some(r.bytes(n)?.to_vec());
         next = r.array::<4>()?;
     }

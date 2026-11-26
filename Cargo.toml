@@ -19,3 +19,4 @@ parser-rs = { path = "../parser-rs" }
 [dev-dependencies]
 # The corpus test reads the game's models from its archives.
 storm-rs = { path = "../storm-rs" }
+casc-rs = { path = "../casc-rs" }
