@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 fn usage() {
     eprintln!("usage: mdx-rs <model.mdx>...   read each, write it back, compare; say what's in it");
+    eprintln!("       mdx-rs --mdl <model.mdx>   its text form, MDL");
 }
 
 fn check(path: &str) -> Result<String, String> {
@@ -44,6 +45,21 @@ fn main() -> ExitCode {
     if args.is_empty() {
         usage();
         return ExitCode::from(2);
+    }
+    if let [flag, path] = args.as_slice()
+        && flag == "--mdl"
+    {
+        let text = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| mdx_rs::parse_file(&b)).and_then(|m| mdx_rs::mdl::to_mdl(&m));
+        return match text {
+            Ok(t) => {
+                print!("{t}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let mut ok = true;
     for path in &args {

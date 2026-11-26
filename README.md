@@ -66,8 +66,18 @@ Every `.mdl` of the maps at hand reads (Castle Revival's 30: test
 `mdl::tests::corpus`, `MDL_CORPUS`), and its binary form writes back
 the same.
 
-Next: the other nodes (`ATCH`, `EVTS` ...) and their tracks; MDL
-written.
+**Written** (`mdl::to_mdl`): every chunk above, every field (a static
+value always, its track too when there is one; the tracks in the file's
+order, which differs from model to model: the text keeps it, and the
+reader writes them in the text's), so the text reads back into the
+file's bytes: every model of 1.26a's archives (3320) through text and
+back the same (`mdl::tests::every_game_model_through_text`, `MDX_GAME`,
+`CASC_GAME`). What the text can't say is an error, not a loss: faces
+other than triangles in one group, flags it has no word for, a name
+with `"`.
+
+Next: the other nodes (`ATCH`, `EVTS` ...) read into fields and their
+tracks.
 
 ## Library
 
@@ -83,6 +93,7 @@ let bytes = model.to_bytes()?; // as it was
 
 ```sh
 mdx-rs Footman.mdx   # read, write back, compare; what's in it (a .mdl too)
+mdx-rs --mdl Footman.mdx   # its text form, MDL
 ```
 
 ## Tests

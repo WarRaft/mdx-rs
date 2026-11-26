@@ -110,14 +110,16 @@ enum Kind {
 }
 use Kind::*;
 
-/// Tracks by tag, written in the order the binary file has them.
+/// Tracks by tag, in the text's order (the file's own, which differs
+/// from model to model).
 #[derive(Default)]
 struct Tracks(Vec<([u8; 4], Vec<u8>)>);
 
 impl Tracks {
-    fn write(&self, order: &[&[u8; 4]], w: &mut Writer) {
-        for tag in order {
-            if let Some((_, bytes)) = self.0.iter().find(|(t, _)| t == *tag) {
+    /// The tracks of the tags `kinds` has, in the text's order.
+    fn write(&self, kinds: &[&[u8; 4]], w: &mut Writer) {
+        for (tag, bytes) in &self.0 {
+            if kinds.contains(&tag) {
                 w.bytes(bytes);
             }
         }
@@ -644,7 +646,7 @@ impl<'a> P<'a> {
                         lw.bytes(track);
                     }
                     if slot == 0 {
-                        l.tracks.write(&[b"KMTA", b"KMTE", b"KFC3", b"KFCA", b"KFTC"], &mut lw);
+                        l.tracks.write(&[b"KMTF", b"KMTA", b"KMTE", b"KFC3", b"KFCA", b"KFTC"], &mut lw);
                     }
                     sized(&mut mw, lw);
                 }
@@ -689,10 +691,13 @@ impl<'a> P<'a> {
             shader,
             tracks: Tracks::default(),
         };
+        // A `static TextureID` its track may follow: the same texture's.
+        let mut open_static = false;
         while self.more()? {
             let is_static = self.is("static");
             let t = self.next()?;
             let mut tracks = std::mem::take(&mut l.tracks);
+            let was_open = std::mem::take(&mut open_static);
             match t.text {
                 "Shader" => l.shader = shader_of(&self.string()?),
                 "FilterMode" => {
@@ -726,6 +731,21 @@ impl<'a> P<'a> {
                         let id = self.u32()?;
                         let slot = if self.is("<=") { Some(self.u32()?) } else { None };
                         l.textures.push(LayerTexture { id, slot, track: None });
+                        open_static = is_static;
+                    } else if self.version < 1100 {
+                        // Before 1100 the one texture's track is the
+                        // layer's, in its place among the others.
+                        let at = tracks.0.len();
+                        self.track(b"KMTF", Int, &mut tracks)?;
+                        if l.textures.is_empty() {
+                            let bytes = &tracks.0[at].1;
+                            let id = if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) > 0 { u32::from_le_bytes(bytes[20..24].try_into().unwrap()) } else { 0 };
+                            l.textures.push(LayerTexture { id, slot: None, track: None });
+                        }
+                    } else if was_open {
+                        let mut one = Tracks::default();
+                        self.track(b"KMTF", Int, &mut one)?;
+                        l.textures.last_mut().expect("the static one").track = one.0.pop().map(|(_, b)| b);
                     } else {
                         let mut one = Tracks::default();
                         self.track(b"KMTF", Int, &mut one)?;
@@ -1023,13 +1043,14 @@ impl<'a> P<'a> {
             lw.f32(f[8]);
             lw.f32(f[9]);
         }
-        tracks.write(&[b"KLAS", b"KLAE", b"KLAC", b"KLAI", b"KLBI", b"KLBC", b"KLAV"], &mut lw);
+        let mut kinds: Vec<&[u8; 4]> = vec![b"KLAS", b"KLAE", b"KLAC", b"KLAI", b"KLBI", b"KLBC", b"KLAV"];
         if v >= 1300 {
-            tracks.write(&[b"KLSS", b"KLSE"], &mut lw);
+            kinds.extend([b"KLSS", b"KLSE"]);
         }
         if v >= 1600 {
-            tracks.write(&[b"KLQF", b"KLLF", b"KLDA"], &mut lw);
+            kinds.extend([b"KLQF", b"KLLF", b"KLDA"]);
         }
+        tracks.write(&kinds, &mut lw);
         sized(w, lw);
         Ok(())
     }
@@ -1360,7 +1381,7 @@ impl<'a> P<'a> {
 
     fn event(&mut self, w: &mut Writer) -> R<()> {
         let mut n = self.node(0x400)?;
-        let (mut global, mut times) = (-1i32, Vec::new());
+        let (mut global, mut times, mut track) = (-1i32, Vec::new(), false);
         while self.more()? {
             if self.node_field(&mut n)? {
                 continue;
@@ -1368,6 +1389,7 @@ impl<'a> P<'a> {
             let t = self.next()?;
             match t.text {
                 "EventTrack" => {
+                    track = true;
                     self.count()?;
                     self.expect("{")?;
                     if self.is("GlobalSeqId") {
@@ -1381,10 +1403,12 @@ impl<'a> P<'a> {
             }
         }
         self.write_node(&n, w);
-        w.bytes(b"KEVT");
-        w.u32(times.len() as u32);
-        w.i32(global);
-        times.iter().for_each(|t| w.u32(*t));
+        if track {
+            w.bytes(b"KEVT");
+            w.u32(times.len() as u32);
+            w.i32(global);
+            times.iter().for_each(|t| w.u32(*t));
+        }
         Ok(())
     }
 
@@ -1515,6 +1539,10 @@ fn shader_name(shader: u32) -> &'static str {
         _ => "Shader_SD_Legacy",
     }
 }
+
+#[path = "mdl.write.rs"]
+mod write;
+pub use write::to_mdl;
 
 #[cfg(test)]
 #[path = "mdl.test.rs"]

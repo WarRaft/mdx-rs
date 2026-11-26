@@ -316,3 +316,96 @@ fn a_file_binary_or_text() {
     assert_eq!(crate::parse_file(&m.to_bytes().unwrap()).unwrap(), m);
     assert_eq!(crate::parse_file(b"Version { FormatVersion 1, }").unwrap_err(), "MDL: line 1: version 1: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800 are known");
 }
+
+#[test]
+fn written_as_text_and_read_back_the_same() {
+    let bytes = to_mdx(BOX.as_bytes()).unwrap();
+    let m = crate::parse(&bytes).unwrap();
+    let text = to_mdl(&m).unwrap();
+    assert_eq!(to_mdx(text.as_bytes()).unwrap(), bytes, "{text}");
+    // A static colour the other way round from the file's.
+    assert!(text.contains("static Color { 0.25, 0.5, 1 },"), "{text}");
+}
+
+/// Every model of the game's archives (`MDX_GAME`, 1.26a) and of a
+/// Reforged install (`CASC_GAME`) written as text and read back: the
+/// file's bytes again. What fails, grouped by why.
+#[test]
+#[ignore]
+fn every_game_model_through_text() {
+    let mut models: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Some(game) = std::env::var_os("MDX_GAME") {
+        for name in ["War3.mpq", "War3x.mpq", "War3Patch.mpq"] {
+            let Ok(archive) = storm_rs::MpqArchive::open(std::path::Path::new(&game).join(name)) else { continue };
+            for file in archive.list_files().into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".mdx")) {
+                if let Ok(bytes) = archive.read_file(&file) {
+                    models.push((format!("{name}/{file}"), bytes));
+                }
+            }
+        }
+    }
+    if let Some(game) = std::env::var_os("CASC_GAME") {
+        let s = casc_rs::Storage::open(std::path::Path::new(&game)).unwrap();
+        let limit: usize = std::env::var("CASC_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        for e in s.entries.iter().filter(|e| e.name.to_ascii_lowercase().ends_with(".mdx") && s.has(&e.name)).take(limit) {
+            if let Ok(bytes) = s.read(&e.name) {
+                models.push((e.name.clone(), bytes));
+            }
+        }
+    }
+    let mut why: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    let mut same = 0;
+    for (name, bytes) in &models {
+        let Ok(m) = crate::parse(bytes) else { continue };
+        let Ok(original) = m.to_bytes() else { continue };
+        let result = to_mdl(&m).and_then(|t| to_mdx(t.as_bytes()).map_err(|e| format!("read back: {e}")));
+        let key = match result {
+            Ok(b) if b == original => {
+                same += 1;
+                continue;
+            }
+            Ok(b) => {
+                // Where it differs: the first chunk.
+                let (a, c) = (crate::parse(&original).unwrap(), crate::parse(&b));
+                match c {
+                    Ok(c) => a.chunks.iter().zip(&c.chunks).find(|(x, y)| x != y).map_or("chunks' order or count".to_string(), |(x, _)| format!("differs in {}", chunk_tag(x))),
+                    Err(e) => format!("its bytes don't read: {e}"),
+                }
+            }
+            Err(e) => e.chars().filter(|c| !c.is_ascii_digit()).collect(),
+        };
+        let x = why.entry(key).or_insert((0, name.clone()));
+        x.0 += 1;
+    }
+    eprintln!("{} models, {same} the same through text", models.len());
+    for (k, (n, ex)) in &why {
+        eprintln!("{n:6} {k}  e.g. {ex}");
+    }
+    assert!(why.is_empty());
+}
+
+fn chunk_tag(c: &Chunk) -> String {
+    match c {
+        Chunk::Other { tag, .. } => String::from_utf8_lossy(tag).into_owned(),
+        other => format!("{other:?}").split(['(', ' ', '{']).next().unwrap_or("").to_string(),
+    }
+}
+
+#[test]
+#[ignore]
+fn probe_one() {
+    let game = std::env::var_os("MDX_GAME").unwrap();
+    let (arch, file) = std::env::var("ONE").unwrap().split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+    let archive = storm_rs::MpqArchive::open(std::path::Path::new(&game).join(arch)).unwrap();
+    let m = crate::parse(&archive.read_file(&file).unwrap()).unwrap();
+    let text = to_mdl(&m).unwrap();
+    let back = crate::parse(&to_mdx(text.as_bytes()).unwrap()).unwrap();
+    for (a, b) in m.chunks.iter().zip(&back.chunks) {
+        if a != b {
+            let (sa, sb) = (format!("{a:?}"), format!("{b:?}"));
+            let at = sa.bytes().zip(sb.bytes()).position(|(x, y)| x != y).unwrap_or(0);
+            eprintln!("A: …{}…\nB: …{}…", &sa[at.saturating_sub(300)..(at + 200).min(sa.len())], &sb[at.saturating_sub(300)..(at + 200).min(sb.len())]);
+            break;
+        }
+    }
+}
