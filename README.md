@@ -26,6 +26,7 @@ length (80 bytes for a name, 260 for a path), zeros after the text.
 | `GEOA` | geoset animations, each after its size: alpha, flags, colour, geoset; its tracks (`KGAO` alpha, `KGAC` colour) as bytes, the alpha one read on demand (`alpha_track`, `Model::shown`: is a geoset shown at the start of Stand) | `GeosetAnimation` |
 | `BONE` | bones: a node each (after its size: name, object id, parent, flags, its tracks `KGTR` translation, `KGRT` rotation, `KGSC` scaling: count, interpolation, global sequence, keys with tangents for Hermite and Bezier), then its geoset and geoset animation | `Bone`, `Node`, `Track` |
 | `HELP` | helpers: nodes alone | `Node` |
+| `PRE2` | particle emitters, each after its size: its node, speed, variation, latitude, gravity, life span, emission rate, length, width, filter mode, rows, columns, head or tail, tail length, time middle, three segments' colours, alphas and scaling, the head's and tail's cells (start, end, repeat; before and after the middle), texture, squirt, priority plane, replaceable id; its tracks (`KP2S` `KP2R` `KP2L` `KP2G` `KP2E` `KP2N` `KP2W` `KP2V`) in order | `Emitter2` |
 | others | `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
 
 A layer's first six fields (filter mode, shading, texture, texture
@@ -37,8 +38,8 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
-Next: the other nodes (`ATCH`, `PRE2`, `RIBB`, `LITE` ...) and their
-tracks; MDL, the text form.
+Next: the other nodes (`ATCH`, `RIBB`, `LITE` ...) and their tracks;
+MDL, the text form.
 
 ## Library
 

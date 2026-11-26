@@ -370,6 +370,137 @@ fn write_node(n: &Node, w: &mut Writer) {
     sized(w, nw);
 }
 
+/// `PRE2`: a particle emitter (its node, its particles' look and life,
+/// its tracks: `KP2S` speed, `KP2R` variation, `KP2L` latitude, `KP2G`
+/// gravity, `KP2E` emission rate, `KP2N` length, `KP2W` width, `KP2V`
+/// visibility, in the file's order).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Emitter2 {
+    pub node: Node,
+    pub speed: f32,
+    pub variation: f32,
+    /// Degrees from straight up.
+    pub latitude: f32,
+    pub gravity: f32,
+    /// Seconds.
+    pub life_span: f32,
+    /// Particles a second.
+    pub emission_rate: f32,
+    pub length: f32,
+    pub width: f32,
+    /// 0 blend, 1 additive, 2 modulate, 3 modulate 2x, 4 alpha key.
+    pub filter_mode: u32,
+    pub rows: u32,
+    pub columns: u32,
+    /// 0 head, 1 tail, 2 both.
+    pub head_or_tail: u32,
+    pub tail_length: f32,
+    /// The middle of a particle's life, 0-1.
+    pub time_middle: f32,
+    pub segment_colors: [[f32; 3]; 3],
+    pub segment_alphas: [u8; 3],
+    pub segment_scaling: [f32; 3],
+    /// Start, end, repeat: the texture's cells a particle's head and
+    /// tail show, before and after the middle.
+    pub head_intervals: [u32; 3],
+    pub head_decay_intervals: [u32; 3],
+    pub tail_intervals: [u32; 3],
+    pub tail_decay_intervals: [u32; 3],
+    pub texture_id: u32,
+    pub squirt: u32,
+    pub priority_plane: i32,
+    pub replaceable_id: u32,
+    pub tracks: Vec<([u8; 4], Track<f32>)>,
+}
+
+impl Emitter2 {
+    /// Its track `tag` (`KP2E` ...).
+    pub fn track(&self, tag: &[u8; 4]) -> Option<&Track<f32>> {
+        self.tracks.iter().find(|(t, _)| t == tag).map(|(_, t)| t)
+    }
+}
+
+fn read_emitter2(r: &mut Reader) -> BinResult<Emitter2> {
+    let at = r.pos();
+    let size = r.u32()? as usize;
+    let mut e = Reader::new(r.bytes(size.checked_sub(4).ok_or_else(|| BinError::new(at, "an emitter of no size"))?)?);
+    let node = read_node(&mut e)?;
+    let f = |e: &mut Reader| e.f32();
+    let u3 = |e: &mut Reader| -> BinResult<[u32; 3]> { Ok([e.u32()?, e.u32()?, e.u32()?]) };
+    let (speed, variation, latitude, gravity, life_span, emission_rate, length, width) = (f(&mut e)?, f(&mut e)?, f(&mut e)?, f(&mut e)?, f(&mut e)?, f(&mut e)?, f(&mut e)?, f(&mut e)?);
+    let (filter_mode, rows, columns, head_or_tail) = (e.u32()?, e.u32()?, e.u32()?, e.u32()?);
+    let (tail_length, time_middle) = (f(&mut e)?, f(&mut e)?);
+    let segment_colors = [vec3(&mut e)?, vec3(&mut e)?, vec3(&mut e)?];
+    let segment_alphas = [e.u8()?, e.u8()?, e.u8()?];
+    let segment_scaling = vec3(&mut e)?;
+    let (head_intervals, head_decay_intervals, tail_intervals, tail_decay_intervals) = (u3(&mut e)?, u3(&mut e)?, u3(&mut e)?, u3(&mut e)?);
+    let (texture_id, squirt, priority_plane, replaceable_id) = (e.u32()?, e.u32()?, e.i32()?, e.u32()?);
+    let mut tracks = Vec::new();
+    while !e.is_empty() {
+        let tag = e.array::<4>()?;
+        if !matches!(&tag, b"KP2S" | b"KP2R" | b"KP2L" | b"KP2G" | b"KP2E" | b"KP2N" | b"KP2W" | b"KP2V") {
+            return Err(BinError::new(at + 4 + e.pos(), format!("an emitter's track {} unknown", show(&tag))));
+        }
+        tracks.push((tag, Track::read(&mut e)?));
+    }
+    Ok(Emitter2 {
+        node,
+        speed,
+        variation,
+        latitude,
+        gravity,
+        life_span,
+        emission_rate,
+        length,
+        width,
+        filter_mode,
+        rows,
+        columns,
+        head_or_tail,
+        tail_length,
+        time_middle,
+        segment_colors,
+        segment_alphas,
+        segment_scaling,
+        head_intervals,
+        head_decay_intervals,
+        tail_intervals,
+        tail_decay_intervals,
+        texture_id,
+        squirt,
+        priority_plane,
+        replaceable_id,
+        tracks,
+    })
+}
+
+fn write_emitter2(e: &Emitter2, w: &mut Writer) {
+    let mut ew = Writer::new();
+    write_node(&e.node, &mut ew);
+    for v in [e.speed, e.variation, e.latitude, e.gravity, e.life_span, e.emission_rate, e.length, e.width] {
+        ew.f32(v);
+    }
+    for v in [e.filter_mode, e.rows, e.columns, e.head_or_tail] {
+        ew.u32(v);
+    }
+    ew.f32(e.tail_length);
+    ew.f32(e.time_middle);
+    e.segment_colors.iter().flatten().for_each(|v| ew.f32(*v));
+    e.segment_alphas.iter().for_each(|v| ew.u8(*v));
+    e.segment_scaling.iter().for_each(|v| ew.f32(*v));
+    for i in [e.head_intervals, e.head_decay_intervals, e.tail_intervals, e.tail_decay_intervals] {
+        i.iter().for_each(|v| ew.u32(*v));
+    }
+    ew.u32(e.texture_id);
+    ew.u32(e.squirt);
+    ew.i32(e.priority_plane);
+    ew.u32(e.replaceable_id);
+    for (tag, t) in &e.tracks {
+        t.write(tag, &mut ew);
+    }
+    sized(w, ew);
+}
+
 /// A chunk of the file, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Chunk {
@@ -384,6 +515,7 @@ pub enum Chunk {
     GeosetAnimations(Vec<GeosetAnimation>),
     Bones(Vec<Bone>),
     Helpers(Vec<Node>),
+    Emitters2(Vec<Emitter2>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
     Other { tag: [u8; 4], data: Vec<u8> },
 }
@@ -422,6 +554,7 @@ impl Model {
     getter!(geoset_animations, GeosetAnimations, GeosetAnimation);
     getter!(bones, Bones, Bone);
     getter!(helpers, Helpers, Node);
+    getter!(emitters2, Emitters2, Emitter2);
 
     /// Is geoset `index` shown at the start of the first sequence named
     /// `name` (any case; `Stand`), or of the first sequence without one?
@@ -492,6 +625,10 @@ impl Model {
                 Chunk::Helpers(h) => {
                     h.iter().for_each(|n| write_node(n, &mut body));
                     *b"HELP"
+                }
+                Chunk::Emitters2(e) => {
+                    e.iter().for_each(|e| write_emitter2(e, &mut body));
+                    *b"PRE2"
                 }
                 Chunk::GeosetAnimations(g) => {
                     for a in g {
@@ -651,6 +788,16 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
                     let mut out = Vec::new();
                     while !c.is_empty() {
                         out.push(read_node(&mut c)?);
+                    }
+                    Ok(out)
+                })()
+                .map_err(fail)?,
+            ),
+            b"PRE2" => Chunk::Emitters2(
+                (|| {
+                    let mut out = Vec::new();
+                    while !c.is_empty() {
+                        out.push(read_emitter2(&mut c)?);
                     }
                     Ok(out)
                 })()
