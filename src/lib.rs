@@ -172,34 +172,32 @@ pub struct Track<T> {
 impl GeosetAnimation {
     /// The alpha track (`KGAO`), when it has one.
     pub fn alpha_track(&self) -> Option<Track<f32>> {
+        self.read_tracks().0
+    }
+
+    /// The colour track (`KGAC`: blue, green, red), when it has one.
+    pub fn color_track(&self) -> Option<Track<[f32; 3]>> {
+        self.read_tracks().1
+    }
+
+    fn read_tracks(&self) -> (Option<Track<f32>>, Option<Track<[f32; 3]>>) {
+        let (mut alpha, mut color) = (None, None);
         let mut r = Reader::new(&self.tracks);
         while !r.is_empty() {
-            let tag = r.array::<4>().ok()?;
-            let count = r.u32().ok()? as usize;
-            let interpolation = r.u32().ok()?;
-            let global_sequence = r.i32().ok()?;
-            let size = match &tag {
-                b"KGAO" => 4,
-                b"KGAC" => 12,
-                _ => return None,
-            };
-            let tangents = interpolation > 1;
-            if &tag == b"KGAO" {
-                let keys = (0..count)
-                    .map(|_| {
-                        Ok(Key {
-                            frame: r.i32()?,
-                            value: r.f32()?,
-                            tangents: if tangents { Some((r.f32()?, r.f32()?)) } else { None },
-                        })
-                    })
-                    .collect::<BinResult<Vec<_>>>()
-                    .ok()?;
-                return Some(Track { interpolation, global_sequence, keys });
+            let Ok(tag) = r.array::<4>() else { break };
+            match &tag {
+                b"KGAO" => match Track::read(&mut r) {
+                    Ok(t) => alpha = Some(t),
+                    Err(_) => break,
+                },
+                b"KGAC" => match Track::read(&mut r) {
+                    Ok(t) => color = Some(t),
+                    Err(_) => break,
+                },
+                _ => break,
             }
-            r.bytes(count * (4 + size * if tangents { 3 } else { 1 })).ok()?;
         }
-        None
+        (alpha, color)
     }
 
     /// Its alpha at `frame` of a sequence `start..=end` (a global
