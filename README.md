@@ -40,8 +40,34 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
-Next: the other nodes (`ATCH`, `EVTS` ...) and their tracks;
-MDL, the text form.
+## MDL
+
+The text form (`mdl::parse`, `mdl::to_mdx`; `parse_file` takes either,
+by `MDLX`): read into the binary file, then read as one, so a model's
+fields are the same whichever it came from. Sections and fields as
+HiveWE and Retera's Model Studio read them, versions 800 to 1800: every
+chunk above, and `TextureAnims`, `Attachment`, `ParticleEmitter`,
+`ParticleEmitterPopcorn`, `Camera`, `EventObject`, `CollisionShape`,
+`FaceFX`, `BindPose`, `Glider` into their chunks' bytes. A field or
+section it doesn't know is an error at its line (`line 3: Geoset: no
+field ...`).
+
+- A static colour (`static Color`: a geoset animation's, a light's, a
+  ribbon's, a particle emitter's segments and popcorn's) is written the
+  other way round from the binary file's (Retera's Model Studio); an
+  animated colour's keys the same way.
+- A geoset animation with a colour gets flag 2 (the colour applies).
+- Before 1100, a layer has one texture; an HD material's layer (900,
+  1000) is one a texture. From 1100 a layer's `static TextureID`s are its
+  slots in order (`TextureID 3 <= 1`: slot 1).
+- A node without `ObjectId` takes one more than the last node's.
+
+Every `.mdl` of the maps at hand reads (Castle Revival's 30: test
+`mdl::tests::corpus`, `MDL_CORPUS`), and its binary form writes back
+the same.
+
+Next: the other nodes (`ATCH`, `EVTS` ...) and their tracks; MDL
+written.
 
 ## Library
 
@@ -56,7 +82,7 @@ let bytes = model.to_bytes()?; // as it was
 ## CLI
 
 ```sh
-mdx-rs Footman.mdx   # read, write back, compare; what's in it
+mdx-rs Footman.mdx   # read, write back, compare; what's in it (a .mdl too)
 ```
 
 ## Tests

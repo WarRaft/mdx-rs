@@ -8,8 +8,10 @@ fn usage() {
 
 fn check(path: &str) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let m = mdx_rs::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let m = mdx_rs::parse_file(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let back = m.to_bytes().map_err(|e| format!("{path}: {e}"))?;
+    // A text model: its binary form against itself.
+    let bytes = if bytes.starts_with(&mdx_rs::MAGIC) { bytes } else { mdx_rs::parse(&back).and_then(|b| b.to_bytes()).map_err(|e| format!("{path}: {e}"))? };
     if back != bytes {
         return Err(format!("{path}: read, but written back differently"));
     }

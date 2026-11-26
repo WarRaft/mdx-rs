@@ -8,6 +8,8 @@
 
 use parser_rs::bin::{BinError, BinResult, Reader, Writer};
 
+pub mod mdl;
+
 /// The versions known: 800 (Reign of Chaos, The Frozen Throne), 900 and
 /// 1000 (Reforged's first: a material's shader name, a layer's emissive
 /// gain, then fresnel), 1100 and later (Reforged: a layer's textures by
@@ -1002,6 +1004,16 @@ fn geoset(g: &Geoset, version: u32) -> Writer {
         set.iter().flatten().for_each(|v| w.f32(*v));
     }
     w
+}
+
+/// A model's file: binary (`MDLX` first), else its text form (MDL,
+/// [`mdl`]).
+pub fn parse_file(bytes: &[u8]) -> Result<Model, String> {
+    if bytes.starts_with(&MAGIC) {
+        parse(bytes).map_err(|e| e.to_string())
+    } else {
+        mdl::parse(bytes).map_err(|e| format!("MDL: {e}"))
+    }
 }
 
 /// Reads a model.

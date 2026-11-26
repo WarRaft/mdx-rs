@@ -1,0 +1,318 @@
+use super::*;
+use crate::Chunk;
+
+const BOX: &str = r#"// A box, as the game's tools write one.
+Version {
+	FormatVersion 800,
+}
+Model "Box" {
+	NumGeosets 1,
+	BlendTime 150,
+	MinimumExtent { -64, -64, 0 },
+	MaximumExtent { 64, 64, 128 },
+}
+Sequences 2 {
+	Anim "Stand" {
+		Interval { 0, 1000 },
+		MinimumExtent { -64, -64, 0 },
+		MaximumExtent { 64, 64, 128 },
+		BoundsRadius 90.5,
+	}
+	Anim "Death" {
+		Interval { 1000, 2000 },
+		NonLooping,
+		Rarity 2,
+	}
+}
+GlobalSequences 1 {
+	Duration 3000,
+}
+Textures 2 {
+	Bitmap {
+		Image "Textures\Box.blp",
+		WrapWidth,
+	}
+	Bitmap {
+		Image "",
+		ReplaceableId 1,
+	}
+}
+Materials 1 {
+	Material {
+		PriorityPlane -1,
+		Layer {
+			FilterMode Additive,
+			Unshaded,
+			TwoSided,
+			static TextureID 0,
+			Alpha 2 {
+				Linear,
+				0: 1,
+				1000: 0.5,
+			}
+		}
+	}
+}
+Geoset {
+	Vertices 3 {
+		{ -64, -64, 0 },
+		{ 64, 64, 128 },
+		{ 64, -64, 0 },
+	}
+	Normals 3 {
+		{ 0, 0, 1 },
+		{ 0, 0, 1 },
+		{ 0, 0, 1 },
+	}
+	TVertices 3 {
+		{ 0, 0 },
+		{ 1, 1 },
+		{ 1, 0 },
+	}
+	VertexGroup {
+		0,
+		0,
+		0,
+	}
+	Faces 1 3 {
+		Triangles {
+			{ 0, 1, 2 },
+		}
+	}
+	Groups 1 1 {
+		Matrices { 0 },
+	}
+	MinimumExtent { -64, -64, 0 },
+	MaximumExtent { 64, 64, 128 },
+	BoundsRadius 90.5,
+	Anim {
+		BoundsRadius 90.5,
+	}
+	MaterialID 0,
+	SelectionGroup 0,
+}
+GeosetAnim {
+	static Alpha 1,
+	static Color { 0.25, 0.5, 1 },
+	GeosetId 0,
+}
+Bone "Root" {
+	ObjectId 0,
+	GeosetId 0,
+	GeosetAnimId None,
+	Rotation 2 {
+		Hermite,
+		GlobalSeqId 0,
+		0: { 0, 0, 0, 1 },
+			InTan { 0, 0, 0, 1 },
+			OutTan { 0, 0, 0, 1 },
+		1500: { 0, 0, 1, 0 },
+			InTan { 0, 0, 1, 0 },
+			OutTan { 0, 0, 1, 0 },
+	}
+}
+Helper "Spin" {
+	ObjectId 1,
+	Parent 0,
+	Billboarded,
+	DontInherit { Rotation },
+}
+ParticleEmitter2 "Sparks" {
+	ObjectId 2,
+	Parent 1,
+	static Speed 100,
+	static Variation 0.1,
+	static Latitude 0.5,
+	static Gravity 10,
+	Visibility 1 {
+		DontInterp,
+		0: 1,
+	}
+	EmissionRate 1 {
+		DontInterp,
+		0: 25,
+	}
+	static Width 8,
+	static Length 8,
+	Additive,
+	Rows 2,
+	Columns 4,
+	Head,
+	TailLength 0,
+	Time 0.3,
+	SegmentColor {
+		Color { 0, 0, 1 },
+		Color { 0, 1, 0 },
+		Color { 1, 0, 0 },
+	},
+	Alpha { 255, 128, 0 },
+	ParticleScaling { 1, 2, 3 },
+	LifeSpanUVAnim { 0, 7, 1 },
+	DecayUVAnim { 0, 0, 1 },
+	TailUVAnim { 0, 0, 1 },
+	TailDecayUVAnim { 0, 0, 1 },
+	TextureID 0,
+	LifeSpan 1.5,
+	ModelSpace,
+}
+RibbonEmitter "Trail" {
+	ObjectId 3,
+	static HeightAbove 10,
+	static HeightBelow 5,
+	static Alpha 0.8,
+	static Color { 0.1, 0.2, 0.3 },
+	static TextureSlot 0,
+	LifeSpan 0.5,
+	EmissionRate 30,
+	Rows 1,
+	Columns 1,
+	MaterialID 0,
+	Gravity 0,
+}
+EventObject "SNDxDEAT" {
+	ObjectId 4,
+	EventTrack 1 {
+		1200,
+	}
+}
+Attachment "Origin Ref" {
+	ObjectId 5,
+	AttachmentID 0,
+}
+PivotPoints 6 {
+	{ 0, 0, 0 },
+	{ 0, 0, 64 },
+	{ 0, 0, 64 },
+	{ 0, 0, 0 },
+	{ 0, 0, 0 },
+	{ 0, 0, 0 },
+}
+"#;
+
+#[test]
+fn a_box_with_its_animations_emitters_and_nodes() {
+    let m = parse(BOX.as_bytes()).unwrap();
+    assert_eq!(m.version(), 800);
+    let info = m.info().unwrap();
+    assert_eq!(info.name.text(), "Box");
+    assert_eq!((info.extent.min, info.blend_time), ([-64.0, -64.0, 0.0], 150));
+    let s = m.sequences();
+    assert_eq!((s[0].name.text(), s[0].start, s[0].end, s[0].extent.radius), ("Stand".into(), 0, 1000, 90.5));
+    assert_eq!((s[1].flags, s[1].rarity), (1, 2.0));
+    assert_eq!(m.global_sequences(), [3000]);
+    let t = m.textures();
+    assert_eq!((t[0].path.text(), t[0].flags), ("Textures\\Box.blp".into(), 1));
+    assert_eq!((t[1].path.text(), t[1].replaceable_id), (String::new(), 1));
+    let mat = &m.materials()[0];
+    assert_eq!((mat.priority_plane, mat.shader.is_none()), (-1, true));
+    let l = &mat.layers[0];
+    assert_eq!((l.filter_mode, l.shading, l.texture_id, l.texture_animation_id, l.alpha), (3, 1 | 16, 0, u32::MAX, 1.0));
+    assert!(l.rest.starts_with(b"KMTA"));
+    let g = &m.geosets()[0];
+    assert_eq!((g.vertices.len(), g.faces.as_slice(), g.face_types.as_slice(), g.face_groups.as_slice()), (3, [0, 1, 2].as_slice(), [4].as_slice(), [3].as_slice()));
+    assert_eq!((g.matrix_groups.as_slice(), g.matrix_indices.as_slice(), g.uv_sets[0][1]), ([1].as_slice(), [0].as_slice(), [1.0, 1.0]));
+    assert_eq!((g.extent.radius, g.sequence_extents.len(), g.lod.is_none()), (90.5, 1, true));
+    // The static colour the other way round; the flag that it applies.
+    let a = &m.geoset_animations()[0];
+    assert_eq!((a.color, a.flags, a.geoset_id), ([1.0, 0.5, 0.25], 2, 0));
+    let bone = &m.bones()[0];
+    assert_eq!((bone.node.name.text(), bone.node.object_id, bone.node.flags, bone.geoset_id), ("Root".into(), 0, 0x100, 0));
+    let r = bone.node.rotation().unwrap();
+    assert_eq!((r.interpolation, r.global_sequence, r.keys.len(), r.keys[1].frame), (2, 0, 2, 1500));
+    assert_eq!(r.keys[1].tangents, Some(([0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0])));
+    let h = &m.helpers()[0];
+    assert_eq!((h.object_id, h.parent(), h.flags), (1, Some(0), 0x8 | 0x2));
+    let e = &m.emitters2()[0];
+    assert_eq!((e.node.flags, e.speed, e.latitude, e.filter_mode, e.rows, e.columns), (0x1000 | 0x80000, 100.0, 0.5, 1, 2, 4));
+    assert_eq!((e.segment_colors[0], e.segment_alphas, e.segment_scaling, e.head_intervals), ([1.0, 0.0, 0.0], [255, 128, 0], [1.0, 2.0, 3.0], [0, 7, 1]));
+    assert_eq!((e.life_span, e.time_middle), (1.5, 0.3));
+    let rb = &m.ribbons()[0];
+    assert_eq!((rb.height_above, rb.alpha, rb.color, rb.emission_rate), (10.0, 0.8, [0.3, 0.2, 0.1], 30));
+    assert_eq!(m.pivots().len(), 6);
+    // The events and the attachment as their chunks' bytes.
+    let other = |tag: &[u8; 4]| m.chunks.iter().find_map(|c| if let Chunk::Other { tag: t, data } = c { (t == tag).then_some(data.len()) } else { None });
+    assert_eq!(other(b"EVTS"), Some(96 + 16));
+    assert_eq!(other(b"ATCH"), Some(4 + 96 + 256 + 8));
+    // Written as a binary file and read back the same.
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}
+
+#[test]
+fn reforged_layers_by_slot_and_skins() {
+    let text = r#"Version { FormatVersion 1100, }
+Textures 2 { Bitmap { Image "a_diffuse.dds", } Bitmap { Image "a_normal.dds", } }
+Materials 1 { Material { Shader "Shader_HD_DefaultUnit", Layer { FilterMode None, static TextureID 0, static TextureID 1, } } }
+Geoset {
+	Vertices 1 { { 1, 2, 3 }, }
+	Normals 1 { { 0, 0, 1 }, }
+	TVertices 1 { { 0, 0 }, }
+	Tangents 1 { { 1, 0, 0, 1 }, }
+	SkinWeights 8 { 0, 1, 0, 0, 200, 55, 0, 0, }
+	VertexGroup { 0, }
+	Faces 1 0 { Triangles { } }
+	Groups 1 1 { Matrices { 0 }, }
+	MaterialID 0,
+	SelectionGroup 0,
+	LevelOfDetail 0,
+	Name "Mesh",
+}
+"#;
+    let m = parse(text.as_bytes()).unwrap();
+    let l = &m.materials()[0].layers[0];
+    assert_eq!(l.textures(1100).unwrap(), [crate::SlotTexture { slot: 0, texture_id: 0 }, crate::SlotTexture { slot: 1, texture_id: 1 }]);
+    let g = &m.geosets()[0];
+    assert_eq!(g.lod.as_ref().map(|(n, name)| (*n, name.text())), Some((0, "Mesh".into())));
+    assert_eq!(g.tangents.as_deref(), Some([[1.0, 0.0, 0.0, 1.0]].as_slice()));
+    assert_eq!(g.skin_of(1100), Some(vec![[0, 1, 0, 0, 200, 55, 0, 0]]));
+}
+
+#[test]
+fn errors_at_their_lines() {
+    let e = |text: &str| parse(text.as_bytes()).unwrap_err().to_string();
+    assert_eq!(e("Model \"x\" {}"), "line 1: `Version` expected, `Model` found");
+    assert_eq!(e("Version {\n FormatVersion 700,\n}"), "line 3: version 700: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800 are known");
+    assert_eq!(e("Version { FormatVersion 800, }\nModel \"x\" {\n Colour 1,\n}"), "line 3: Model: no field `Colour`");
+    assert_eq!(e("Version { FormatVersion 800, }\nWhatever {}"), "line 2: no section `Whatever`");
+    assert_eq!(e("Version { FormatVersion 800, }\nModel \"x {"), "line 2: a string that doesn't end");
+    assert_eq!(e("Version { FormatVersion 800, }\nModel \"x\" {\n BlendTime"), "line 3: the file ends early");
+    assert_eq!(e("Version { FormatVersion 800, }\nModel \"x\" {\n BlendTime soon,\n}"), "line 3: a whole number expected, `soon` found");
+}
+
+/// Every `.mdl` under `MDL_CORPUS` reads, and its binary form writes back
+/// the same.
+#[test]
+#[ignore]
+fn corpus() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mdl")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new(&std::env::var("MDL_CORPUS").expect("MDL_CORPUS")), &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        match parse(&std::fs::read(f).unwrap()) {
+            Ok(m) => {
+                if crate::parse(&m.to_bytes().unwrap()).as_ref() != Ok(&m) {
+                    bad.push(format!("{}: differs written back", f.display()));
+                }
+            }
+            Err(e) => bad.push(format!("{}: {e}", f.display())),
+        }
+    }
+    eprintln!("{} .mdl read", files.len() - bad.len());
+    assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), files.len(), bad.join("\n"));
+}
+
+#[test]
+fn a_file_binary_or_text() {
+    let m = crate::parse_file(BOX.as_bytes()).unwrap();
+    assert_eq!(crate::parse_file(&m.to_bytes().unwrap()).unwrap(), m);
+    assert_eq!(crate::parse_file(b"Version { FormatVersion 1, }").unwrap_err(), "MDL: line 1: version 1: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800 are known");
+}
