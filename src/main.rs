@@ -21,13 +21,19 @@ fn check(path: &str) -> Result<String, String> {
         .iter()
         .map(|t| if t.replaceable_id != 0 { format!("replaceable {}", t.replaceable_id) } else { t.path.text() })
         .collect();
+    let lights: Vec<String> = m
+        .lights()
+        .iter()
+        .map(|l| format!("{} (node tracks {}) kind {} colour {:?} x{} ambient {:?} x{} tracks {:?}", l.node.name.text(), l.node.tracks.len(), l.kind, l.color, l.intensity, l.ambient_color, l.ambient_intensity, l.tracks.iter().map(|(t, _)| String::from_utf8_lossy(t).into_owned()).collect::<Vec<_>>()))
+        .collect();
     Ok(format!(
-        "{path}: \"{name}\", version {}, {} geosets ({vertices} vertices, {triangles} triangles), {} materials, textures: {}, sequences: {}",
+        "{path}: \"{name}\", version {}, {} geosets ({vertices} vertices, {triangles} triangles), {} materials, textures: {}, sequences: {}{}",
         m.version(),
         m.geosets().len(),
         m.materials().len(),
         textures.join(", "),
-        m.sequences().iter().map(|s| s.name.text()).collect::<Vec<_>>().join(", ")
+        m.sequences().iter().map(|s| format!("{} {}..{}", s.name.text(), s.start, s.end)).collect::<Vec<_>>().join(", "),
+        if lights.is_empty() { String::new() } else { format!(", lights: {}", lights.join("; ")) }
     ))
 }
 

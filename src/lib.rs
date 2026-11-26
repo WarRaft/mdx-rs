@@ -501,6 +501,81 @@ fn write_emitter2(e: &Emitter2, w: &mut Writer) {
     sized(w, ew);
 }
 
+/// `LITE`: a light (as the versions up to 1100 have it): its node (its
+/// rotation turns a directional light), its kind (0 omni, 1
+/// directional, 2 ambient), attenuation, colour (blue, green, red) and
+/// intensity, its ambient colour and intensity; its tracks (`KLAS`
+/// `KLAE` attenuation, `KLAC` `KLAI` colour and intensity, `KLBC`
+/// `KLBI` ambient's, `KLAV` visibility) in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    pub node: Node,
+    pub kind: u32,
+    pub attenuation_start: f32,
+    pub attenuation_end: f32,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub ambient_color: [f32; 3],
+    pub ambient_intensity: f32,
+    pub tracks: Vec<([u8; 4], LightTrack)>,
+}
+
+/// A light's track: a number, or a colour.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LightTrack {
+    Number(Track<f32>),
+    Color(Track<[f32; 3]>),
+}
+
+impl Light {
+    pub fn number(&self, tag: &[u8; 4]) -> Option<&Track<f32>> {
+        self.tracks.iter().find_map(|(t, k)| if t == tag { if let LightTrack::Number(k) = k { Some(k) } else { None } } else { None })
+    }
+    pub fn color(&self, tag: &[u8; 4]) -> Option<&Track<[f32; 3]>> {
+        self.tracks.iter().find_map(|(t, k)| if t == tag { if let LightTrack::Color(k) = k { Some(k) } else { None } } else { None })
+    }
+}
+
+fn read_light(r: &mut Reader) -> BinResult<Light> {
+    let at = r.pos();
+    let size = r.u32()? as usize;
+    let mut l = Reader::new(r.bytes(size.checked_sub(4).ok_or_else(|| BinError::new(at, "a light of no size"))?)?);
+    let node = read_node(&mut l)?;
+    let kind = l.u32()?;
+    let (attenuation_start, attenuation_end) = (l.f32()?, l.f32()?);
+    let (color, intensity, ambient_color, ambient_intensity) = (vec3(&mut l)?, l.f32()?, vec3(&mut l)?, l.f32()?);
+    let mut tracks = Vec::new();
+    while !l.is_empty() {
+        let tag = l.array::<4>()?;
+        let track = match &tag {
+            b"KLAS" | b"KLAE" | b"KLAI" | b"KLBI" | b"KLAV" => LightTrack::Number(Track::read(&mut l)?),
+            b"KLAC" | b"KLBC" => LightTrack::Color(Track::read(&mut l)?),
+            _ => return Err(BinError::new(at + 4 + l.pos(), format!("a light's track {} unknown", show(&tag)))),
+        };
+        tracks.push((tag, track));
+    }
+    Ok(Light { node, kind, attenuation_start, attenuation_end, color, intensity, ambient_color, ambient_intensity, tracks })
+}
+
+fn write_light(l: &Light, w: &mut Writer) {
+    let mut lw = Writer::new();
+    write_node(&l.node, &mut lw);
+    lw.u32(l.kind);
+    lw.f32(l.attenuation_start);
+    lw.f32(l.attenuation_end);
+    l.color.iter().for_each(|v| lw.f32(*v));
+    lw.f32(l.intensity);
+    l.ambient_color.iter().for_each(|v| lw.f32(*v));
+    lw.f32(l.ambient_intensity);
+    for (tag, t) in &l.tracks {
+        match t {
+            LightTrack::Number(t) => t.write(tag, &mut lw),
+            LightTrack::Color(t) => t.write(tag, &mut lw),
+        }
+    }
+    sized(w, lw);
+}
+
 /// A chunk of the file, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Chunk {
@@ -516,6 +591,8 @@ pub enum Chunk {
     Bones(Vec<Bone>),
     Helpers(Vec<Node>),
     Emitters2(Vec<Emitter2>),
+    /// Up to version 1100; a later one's lights are kept as their bytes.
+    Lights(Vec<Light>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
     Other { tag: [u8; 4], data: Vec<u8> },
 }
@@ -555,6 +632,7 @@ impl Model {
     getter!(bones, Bones, Bone);
     getter!(helpers, Helpers, Node);
     getter!(emitters2, Emitters2, Emitter2);
+    getter!(lights, Lights, Light);
 
     /// Is geoset `index` shown at the start of the first sequence named
     /// `name` (any case; `Stand`), or of the first sequence without one?
@@ -629,6 +707,10 @@ impl Model {
                 Chunk::Emitters2(e) => {
                     e.iter().for_each(|e| write_emitter2(e, &mut body));
                     *b"PRE2"
+                }
+                Chunk::Lights(l) => {
+                    l.iter().for_each(|l| write_light(l, &mut body));
+                    *b"LITE"
                 }
                 Chunk::GeosetAnimations(g) => {
                     for a in g {
@@ -788,6 +870,16 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
                     let mut out = Vec::new();
                     while !c.is_empty() {
                         out.push(read_node(&mut c)?);
+                    }
+                    Ok(out)
+                })()
+                .map_err(fail)?,
+            ),
+            b"LITE" if version <= 1100 => Chunk::Lights(
+                (|| {
+                    let mut out = Vec::new();
+                    while !c.is_empty() {
+                        out.push(read_light(&mut c)?);
                     }
                     Ok(out)
                 })()
