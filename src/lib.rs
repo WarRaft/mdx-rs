@@ -238,6 +238,16 @@ impl Value for f32 {
     }
 }
 
+impl Value for u32 {
+    const SIZE: usize = 4;
+    fn read(r: &mut Reader) -> BinResult<u32> {
+        r.u32()
+    }
+    fn write(&self, w: &mut Writer) {
+        w.u32(*self);
+    }
+}
+
 impl<const N: usize> Value for [f32; N] {
     const SIZE: usize = 4 * N;
     fn read(r: &mut Reader) -> BinResult<[f32; N]> {
@@ -576,6 +586,95 @@ fn write_light(l: &Light, w: &mut Writer) {
     sized(w, lw);
 }
 
+/// `RIBB`: a ribbon emitter: its node; the ribbon's height above and
+/// below it, alpha, colour (blue, green, red), how long a segment lasts
+/// (seconds), its texture's cell (`texture_slot` of `rows` by
+/// `columns`), segments a second, its material, gravity; its tracks
+/// (`KRHA` `KRHB` height above and below, `KRAL` alpha, `KRCO` colour,
+/// `KRTX` the cell, `KRVS` visibility) in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ribbon {
+    pub node: Node,
+    pub height_above: f32,
+    pub height_below: f32,
+    pub alpha: f32,
+    pub color: [f32; 3],
+    pub life_span: f32,
+    pub texture_slot: u32,
+    pub emission_rate: u32,
+    pub rows: u32,
+    pub columns: u32,
+    pub material_id: u32,
+    pub gravity: f32,
+    pub tracks: Vec<([u8; 4], RibbonTrack)>,
+}
+
+/// A ribbon's track: a number, a colour, a cell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RibbonTrack {
+    Number(Track<f32>),
+    Color(Track<[f32; 3]>),
+    Slot(Track<u32>),
+}
+
+impl Ribbon {
+    pub fn number(&self, tag: &[u8; 4]) -> Option<&Track<f32>> {
+        self.tracks.iter().find_map(|(t, k)| match k {
+            RibbonTrack::Number(k) if t == tag => Some(k),
+            _ => None,
+        })
+    }
+    pub fn color(&self, tag: &[u8; 4]) -> Option<&Track<[f32; 3]>> {
+        self.tracks.iter().find_map(|(t, k)| match k {
+            RibbonTrack::Color(k) if t == tag => Some(k),
+            _ => None,
+        })
+    }
+}
+
+fn read_ribbon(r: &mut Reader) -> BinResult<Ribbon> {
+    let at = r.pos();
+    let size = r.u32()? as usize;
+    let mut l = Reader::new(r.bytes(size.checked_sub(4).ok_or_else(|| BinError::new(at, "a ribbon of no size"))?)?);
+    let node = read_node(&mut l)?;
+    let (height_above, height_below, alpha, color, life_span) = (l.f32()?, l.f32()?, l.f32()?, vec3(&mut l)?, l.f32()?);
+    let (texture_slot, emission_rate, rows, columns, material_id, gravity) = (l.u32()?, l.u32()?, l.u32()?, l.u32()?, l.u32()?, l.f32()?);
+    let mut tracks = Vec::new();
+    while !l.is_empty() {
+        let tag = l.array::<4>()?;
+        let track = match &tag {
+            b"KRHA" | b"KRHB" | b"KRAL" | b"KRVS" => RibbonTrack::Number(Track::read(&mut l)?),
+            b"KRCO" => RibbonTrack::Color(Track::read(&mut l)?),
+            b"KRTX" => RibbonTrack::Slot(Track::read(&mut l)?),
+            _ => return Err(BinError::new(at + 4 + l.pos(), format!("a ribbon's track {} unknown", show(&tag)))),
+        };
+        tracks.push((tag, track));
+    }
+    Ok(Ribbon { node, height_above, height_below, alpha, color, life_span, texture_slot, emission_rate, rows, columns, material_id, gravity, tracks })
+}
+
+fn write_ribbon(x: &Ribbon, w: &mut Writer) {
+    let mut lw = Writer::new();
+    write_node(&x.node, &mut lw);
+    for v in [x.height_above, x.height_below, x.alpha] {
+        lw.f32(v);
+    }
+    x.color.iter().for_each(|v| lw.f32(*v));
+    lw.f32(x.life_span);
+    for v in [x.texture_slot, x.emission_rate, x.rows, x.columns, x.material_id] {
+        lw.u32(v);
+    }
+    lw.f32(x.gravity);
+    for (tag, t) in &x.tracks {
+        match t {
+            RibbonTrack::Number(t) => t.write(tag, &mut lw),
+            RibbonTrack::Color(t) => t.write(tag, &mut lw),
+            RibbonTrack::Slot(t) => t.write(tag, &mut lw),
+        }
+    }
+    sized(w, lw);
+}
+
 /// A chunk of the file, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Chunk {
@@ -593,6 +692,7 @@ pub enum Chunk {
     Emitters2(Vec<Emitter2>),
     /// Up to version 1100; a later one's lights are kept as their bytes.
     Lights(Vec<Light>),
+    Ribbons(Vec<Ribbon>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
     Other { tag: [u8; 4], data: Vec<u8> },
 }
@@ -633,6 +733,7 @@ impl Model {
     getter!(helpers, Helpers, Node);
     getter!(emitters2, Emitters2, Emitter2);
     getter!(lights, Lights, Light);
+    getter!(ribbons, Ribbons, Ribbon);
 
     /// Is geoset `index` shown at the start of the first sequence named
     /// `name` (any case; `Stand`), or of the first sequence without one?
@@ -707,6 +808,10 @@ impl Model {
                 Chunk::Emitters2(e) => {
                     e.iter().for_each(|e| write_emitter2(e, &mut body));
                     *b"PRE2"
+                }
+                Chunk::Ribbons(l) => {
+                    l.iter().for_each(|l| write_ribbon(l, &mut body));
+                    *b"RIBB"
                 }
                 Chunk::Lights(l) => {
                     l.iter().for_each(|l| write_light(l, &mut body));
@@ -870,6 +975,16 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
                     let mut out = Vec::new();
                     while !c.is_empty() {
                         out.push(read_node(&mut c)?);
+                    }
+                    Ok(out)
+                })()
+                .map_err(fail)?,
+            ),
+            b"RIBB" => Chunk::Ribbons(
+                (|| {
+                    let mut out = Vec::new();
+                    while !c.is_empty() {
+                        out.push(read_ribbon(&mut c)?);
                     }
                     Ok(out)
                 })()

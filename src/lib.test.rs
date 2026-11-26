@@ -122,20 +122,23 @@ fn fixed_strings_keep_their_bytes() {
 #[ignore]
 fn corpus() {
     let Some(game) = std::env::var_os("MDX_GAME") else { return };
-    let (mut read, mut failed) = (0, Vec::new());
+    let (mut read, mut failed, mut ribbons, mut lights) = (0, Vec::new(), 0, 0);
     for name in ["War3.mpq", "War3x.mpq", "War3Patch.mpq"] {
         let Ok(archive) = storm_rs::MpqArchive::open(std::path::Path::new(&game).join(name)) else { continue };
         for file in archive.list_files().into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".mdx")) {
             let Ok(bytes) = archive.read_file(&file) else { continue };
             read += 1;
             match parse(&bytes) {
-                Ok(m) if m.to_bytes().unwrap() == bytes => {}
+                Ok(m) if m.to_bytes().unwrap() == bytes => {
+                    ribbons += m.ribbons().len();
+                    lights += m.lights().len();
+                }
                 Ok(_) => failed.push(format!("{name}/{file}: written back differently")),
                 Err(e) => failed.push(format!("{name}/{file}: {e}")),
             }
         }
     }
-    eprintln!("{read} models, {} failed", failed.len());
+    eprintln!("{read} models, {} failed; {ribbons} ribbons, {lights} lights read", failed.len());
     for f in failed.iter().take(20) {
         eprintln!("  {f}");
     }

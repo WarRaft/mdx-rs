@@ -28,7 +28,8 @@ length (80 bytes for a name, 260 for a path), zeros after the text.
 | `HELP` | helpers: nodes alone | `Node` |
 | `LITE` | lights (up to version 1100; a later one's are kept as bytes), each after its size: its node (it turns a directional light), its kind (0 omni, 1 directional, 2 ambient), attenuation, colour (blue, green, red) and intensity, its ambient colour and intensity; its tracks (`KLAS` `KLAE` `KLAC` `KLAI` `KLBC` `KLBI` `KLAV`) in order | `Light` |
 | `PRE2` | particle emitters, each after its size: its node, speed, variation, latitude, gravity, life span, emission rate, length, width, filter mode, rows, columns, head or tail, tail length, time middle, three segments' colours, alphas and scaling, the head's and tail's cells (start, end, repeat; before and after the middle), texture, squirt, priority plane, replaceable id; its tracks (`KP2S` `KP2R` `KP2L` `KP2G` `KP2E` `KP2N` `KP2W` `KP2V`) in order | `Emitter2` |
-| others | `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
+| `RIBB` | ribbon emitters, each after its size: its node, height above and below, alpha, colour (RGB), life span, texture cell, segments a second, rows, columns, material, gravity; its tracks (`KRHA` `KRHB` `KRAL` `KRCO` `KRTX` `KRVS`) in order | `Ribbon` |
+| others | `ATCH`, `EVTS`, `CLID`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
 
 A layer's first six fields (filter mode, shading, texture, texture
 animation, coordinate set, alpha) are the same in every version; what
@@ -39,7 +40,7 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
-Next: the other nodes (`ATCH`, `RIBB` ...) and their tracks;
+Next: the other nodes (`ATCH`, `EVTS` ...) and their tracks;
 MDL, the text form.
 
 ## Library
