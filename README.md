@@ -70,9 +70,14 @@ the same.
 value always, its track too when there is one; the tracks in the file's
 order, which differs from model to model: the text keeps it, and the
 reader writes them in the text's), so the text reads back into the
-file's bytes: every model of 1.26a's archives (3320) through text and
+file's bytes: every model of 1.26a's archives (3320) and of a
+Reforged install (3.0.1: 15090, versions 800 to 1800) through text and
 back the same (`mdl::tests::every_game_model_through_text`, `MDX_GAME`,
-`CASC_GAME`). What the text can't say is an error, not a loss: faces
+`CASC_GAME`). Reforged's: a camera's size's top byte its `Variant`
+(with 1 or 2, twelve bytes after its clips the game reads past:
+`Reserved`); a layer's old texture field from 1100 is 0 in the game's
+files (`LegacyTextureID` when it isn't); popcorn emitters' life span and
+speed animated (`KPPL`, `KPPS`). What the text can't say is an error, not a loss: faces
 other than triangles in one group, flags it has no word for, a name
 with `"`.
 

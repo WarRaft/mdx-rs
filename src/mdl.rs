@@ -36,7 +36,7 @@ impl std::error::Error for MdlError {}
 type R<T> = Result<T, MdlError>;
 
 /// The versions read: 800 (classic) to 1800.
-pub const VERSIONS: [u32; 10] = [800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800];
+pub const VERSIONS: [u32; 11] = [800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800];
 
 /// A model's text read: its binary form read back.
 pub fn parse(text: &[u8]) -> R<Model> {
@@ -654,7 +654,9 @@ impl<'a> P<'a> {
                 mw.u32(layers.len() as u32);
                 for l in &layers {
                     let mut lw = Writer::new();
-                    l.head(&mut lw, l.textures.first().map_or(0, |t| t.id));
+                    // The old field: 0 (the game's), unless the text
+                    // says (`LegacyTextureID`).
+                    l.head(&mut lw, l.legacy_texture);
                     lw.f32(l.emissive);
                     l.fresnel(&mut lw);
                     lw.u32(l.shader);
@@ -689,6 +691,7 @@ impl<'a> P<'a> {
             fresnel_opacity: 0.0,
             fresnel_team: 0.0,
             shader,
+            legacy_texture: 0,
             tracks: Tracks::default(),
         };
         // A `static TextureID` its track may follow: the same texture's.
@@ -726,6 +729,7 @@ impl<'a> P<'a> {
                 "AmbientOcclusion" => l.shading |= 1024,
                 "TVertexAnimId" => l.animation = self.int()? as u32,
                 "CoordId" => l.coord = self.u32()?,
+                "LegacyTextureID" => l.legacy_texture = self.u32()?,
                 "TextureID" => {
                     if is_static || !self.next_is_track() {
                         let id = self.u32()?;
@@ -1235,7 +1239,7 @@ impl<'a> P<'a> {
     }
 
     fn popcorn(&mut self, w: &mut Writer) -> R<()> {
-        let mut n = self.node(0)?;
+        let mut n = self.node(0x1000)?;
         let (mut life, mut rate, mut speed, mut color, mut alpha, mut replaceable) = (0.0, 0.0, 0.0, [1.0; 3], 1.0, 0);
         let (mut path, mut guide, mut tracks) = (String::new(), String::new(), Tracks::default());
         while self.more()? {
@@ -1246,9 +1250,9 @@ impl<'a> P<'a> {
             let t = self.next()?;
             match t.text {
                 "PopcornScaling" => n.flags |= 0x40000,
-                "LifeSpan" => life = self.f32()?,
+                "LifeSpan" => self.animated(is_static, b"KPPL", Float, &mut tracks, Self::f32, &mut life)?,
                 "EmissionRate" => self.animated(is_static, b"KPPE", Float, &mut tracks, Self::f32, &mut rate)?,
-                "Speed" => speed = self.f32()?,
+                "Speed" => self.animated(is_static, b"KPPS", Float, &mut tracks, Self::f32, &mut speed)?,
                 "Color" => color = self.color()?,
                 "Alpha" => self.animated(is_static, b"KPPA", Float, &mut tracks, Self::f32, &mut alpha)?,
                 "ReplaceableId" => replaceable = self.u32()?,
@@ -1268,7 +1272,7 @@ impl<'a> P<'a> {
         cw.u32(replaceable);
         cw.bytes(&Fixed::new(&path, 260).0);
         cw.bytes(&Fixed::new(&guide, 260).0);
-        tracks.write(&[b"KPPA", b"KPPE", b"KPPV"], &mut cw);
+        tracks.write(&[b"KPPA", b"KPPE", b"KPPV", b"KPPL", b"KPPS"], &mut cw);
         sized(w, cw);
         Ok(())
     }
@@ -1323,6 +1327,9 @@ impl<'a> P<'a> {
         let name = self.string()?;
         self.expect("{")?;
         let (mut position, mut target, mut fov, mut far, mut near) = ([0.0; 3], [0.0; 3], 0.0, 0.0, 0.0);
+        // Reforged's: the size's top byte, and with 1 or 2 twelve bytes
+        // the game reads past.
+        let (mut variant, mut reserved) = (0u32, [0u32; 3]);
         let mut tracks = Tracks::default();
         // A value of its own, as a track of one key.
         let single = |p: &mut Self, tag: &[u8; 4], tracks: &mut Tracks| -> R<()> {
@@ -1341,6 +1348,14 @@ impl<'a> P<'a> {
             let t = self.next()?;
             match t.text {
                 "Position" => position = self.vec()?,
+                "Variant" => variant = self.u32()?,
+                "Reserved" => {
+                    self.expect("{")?;
+                    for r in &mut reserved {
+                        *r = self.u32()?;
+                    }
+                    self.expect("}")?;
+                }
                 "Translation" => self.track(b"KCTR", Vec3, &mut tracks)?,
                 "Rotation" => self.track(b"KCRL", Float, &mut tracks)?,
                 "FieldOfView" => fov = self.f32()?,
@@ -1373,9 +1388,16 @@ impl<'a> P<'a> {
         cw.f32(fov);
         cw.f32(far);
         cw.f32(near);
+        if matches!(variant, 1 | 2) {
+            reserved.iter().for_each(|v| cw.u32(*v));
+        }
         target.iter().for_each(|v| cw.f32(*v));
         tracks.write(&[b"KCTR", b"KCRL", b"KTTR", b"KCVS", b"IDUF", b"ELAF", b"PTSF"], &mut cw);
-        sized(w, cw);
+        if variant > 255 {
+            return self.err(format!("a camera's variant {variant}: 0 to 255"));
+        }
+        w.u32((cw.len() as u32 + 4) | variant << 24);
+        w.bytes(&cw.into_bytes());
         Ok(())
     }
 
@@ -1501,6 +1523,9 @@ struct LayerData {
     fresnel_opacity: f32,
     fresnel_team: f32,
     shader: u32,
+    /// From 1100, the texture field every version has (the textures by
+    /// slot say which): 0 in the game's files.
+    legacy_texture: u32,
     tracks: Tracks,
 }
 

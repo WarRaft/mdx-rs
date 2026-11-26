@@ -270,7 +270,7 @@ Geoset {
 fn errors_at_their_lines() {
     let e = |text: &str| parse(text.as_bytes()).unwrap_err().to_string();
     assert_eq!(e("Model \"x\" {}"), "line 1: `Version` expected, `Model` found");
-    assert_eq!(e("Version {\n FormatVersion 700,\n}"), "line 3: version 700: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800 are known");
+    assert_eq!(e("Version {\n FormatVersion 700,\n}"), "line 3: version 700: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800 are known");
     assert_eq!(e("Version { FormatVersion 800, }\nModel \"x\" {\n Colour 1,\n}"), "line 3: Model: no field `Colour`");
     assert_eq!(e("Version { FormatVersion 800, }\nWhatever {}"), "line 2: no section `Whatever`");
     assert_eq!(e("Version { FormatVersion 800, }\nModel \"x {"), "line 2: a string that doesn't end");
@@ -314,7 +314,7 @@ fn corpus() {
 fn a_file_binary_or_text() {
     let m = crate::parse_file(BOX.as_bytes()).unwrap();
     assert_eq!(crate::parse_file(&m.to_bytes().unwrap()).unwrap(), m);
-    assert_eq!(crate::parse_file(b"Version { FormatVersion 1, }").unwrap_err(), "MDL: line 1: version 1: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1800 are known");
+    assert_eq!(crate::parse_file(b"Version { FormatVersion 1, }").unwrap_err(), "MDL: line 1: version 1: 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800 are known");
 }
 
 #[test]
@@ -372,7 +372,8 @@ fn every_game_model_through_text() {
                     Err(e) => format!("its bytes don't read: {e}"),
                 }
             }
-            Err(e) => e.chars().filter(|c| !c.is_ascii_digit()).collect(),
+            // Grouped without numbers and names.
+            Err(e) => e.split('"').enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, p)| p).collect::<String>().chars().filter(|c| !c.is_ascii_digit()).collect(),
         };
         let x = why.entry(key).or_insert((0, name.clone()));
         x.0 += 1;
@@ -394,11 +395,26 @@ fn chunk_tag(c: &Chunk) -> String {
 #[test]
 #[ignore]
 fn probe_one() {
-    let game = std::env::var_os("MDX_GAME").unwrap();
-    let (arch, file) = std::env::var("ONE").unwrap().split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
-    let archive = storm_rs::MpqArchive::open(std::path::Path::new(&game).join(arch)).unwrap();
-    let m = crate::parse(&archive.read_file(&file).unwrap()).unwrap();
-    let text = to_mdl(&m).unwrap();
+    let one = std::env::var("ONE").unwrap();
+    let bytes = if let Some(game) = std::env::var_os("CASC_GAME") {
+        casc_rs::Storage::open(std::path::Path::new(&game)).unwrap().read(&one).unwrap()
+    } else {
+        let game = std::env::var_os("MDX_GAME").unwrap();
+        let (arch, file) = one.split_once('/').unwrap();
+        storm_rs::MpqArchive::open(std::path::Path::new(&game).join(arch)).unwrap().read_file(file).unwrap()
+    };
+    let m = crate::parse(&bytes).unwrap();
+    let text = match to_mdl(&m) {
+        Ok(t) => t,
+        Err(e) => {
+            for c in &m.chunks {
+                if let Chunk::Other { tag: t, data } = c && (t == b"CORN" || t == b"CAMS") {
+                    eprintln!("{}: {:02x?}", String::from_utf8_lossy(t), &data[..data.len().min(120)]);
+                }
+            }
+            panic!("{e}");
+        }
+    };
     let back = crate::parse(&to_mdx(text.as_bytes()).unwrap()).unwrap();
     for (a, b) in m.chunks.iter().zip(&back.chunks) {
         if a != b {

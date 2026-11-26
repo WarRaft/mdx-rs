@@ -554,7 +554,7 @@ impl W {
                     let color = [b(c.f32())?, b(c.f32())?, b(c.f32())?];
                     let (alpha, replaceable) = (b(c.f32())?, b(c.u32())?);
                     let (path, guide) = (fixed(&mut c, 260)?, fixed(&mut c, 260)?);
-                    let tracks = Self::tracks(&mut c, &[(b"KPPA", Kind::Float), (b"KPPE", Kind::Float), (b"KPPV", Kind::Float)])?;
+                    let tracks = Self::tracks(&mut c, &[(b"KPPA", Kind::Float), (b"KPPE", Kind::Float), (b"KPPV", Kind::Float), (b"KPPL", Kind::Float), (b"KPPS", Kind::Float)])?;
                     self.line(0, &format!("ParticleEmitterPopcorn \"{}\" {{", n.name));
                     // Its unfogged bit says its scaling.
                     let mut n = n;
@@ -562,16 +562,16 @@ impl W {
                         self.line(1, "PopcornScaling,");
                         n.flags &= !0x40000;
                     }
-                    self.node_fields(&n, 0)?;
-                    self.line(1, &format!("LifeSpan {},", f(life)));
+                    self.node_fields(&n, 0x1000)?;
+                    self.animated(1, "LifeSpan", f(life), &tracks, b"KPPL", Kind::Float)?;
                     self.animated(1, "EmissionRate", f(rate), &tracks, b"KPPE", Kind::Float)?;
-                    self.line(1, &format!("Speed {},", f(speed)));
+                    self.animated(1, "Speed", f(speed), &tracks, b"KPPS", Kind::Float)?;
                     self.line(1, &format!("Color {},", vec(&[color[2], color[1], color[0]])));
                     self.animated(1, "Alpha", f(alpha), &tracks, b"KPPA", Kind::Float)?;
                     self.line(1, &format!("ReplaceableId {replaceable},"));
                     self.line(1, &format!("Path \"{path}\","));
                     self.line(1, &format!("AnimVisibilityGuide \"{guide}\","));
-                    self.ordered(1, &tracks, &[(b"KPPA", "Alpha", Kind::Float), (b"KPPE", "EmissionRate", Kind::Float), (b"KPPV", "Visibility", Kind::Float)])?;
+                    self.ordered(1, &tracks, &[(b"KPPA", "Alpha", Kind::Float), (b"KPPE", "EmissionRate", Kind::Float), (b"KPPV", "Visibility", Kind::Float), (b"KPPL", "LifeSpan", Kind::Float), (b"KPPS", "Speed", Kind::Float)])?;
                     self.line(0, "}");
                 }
             }
@@ -614,16 +614,27 @@ impl W {
                 }
             }
             b"CAMS" => {
-                for mut c in Self::inclusive(r)? {
+                while !r.is_empty() {
+                    // Its size's top byte Reforged's variant.
+                    let head = b(r.u32())?;
+                    let (size, variant) = ((head & 0xFF_FFFF) as usize, head >> 24);
+                    let mut c = Reader::new(b(r.bytes(size.checked_sub(4).ok_or("a camera's size")?))?);
                     let name = fixed(&mut c, 80)?;
                     let position = [b(c.f32())?, b(c.f32())?, b(c.f32())?];
                     let (fov, far, near) = (b(c.f32())?, b(c.f32())?, b(c.f32())?);
+                    let reserved = if matches!(variant, 1 | 2) { Some([b(c.u32())?, b(c.u32())?, b(c.u32())?]) } else { None };
                     let target = [b(c.f32())?, b(c.f32())?, b(c.f32())?];
                     let tracks = Self::tracks(
                         &mut c,
                         &[(b"KCTR", Kind::Vec3), (b"KCRL", Kind::Float), (b"KTTR", Kind::Vec3), (b"KCVS", Kind::Float), (b"IDUF", Kind::Float), (b"ELAF", Kind::Float), (b"PTSF", Kind::Float)],
                     )?;
                     self.line(0, &format!("Camera \"{name}\" {{"));
+                    if variant != 0 {
+                        self.line(1, &format!("Variant {variant},"));
+                    }
+                    if let Some([a, b2, c3]) = reserved {
+                        self.line(1, &format!("Reserved {{ {a}, {b2}, {c3} }},"));
+                    }
                     self.line(1, &format!("Position {},", vec(&position)));
                     self.line(1, &format!("FieldOfView {},", f(fov)));
                     self.line(1, &format!("FarClip {},", f(far)));
@@ -823,6 +834,9 @@ impl W {
             if let Some(t) = track {
                 self.track(3, "TextureID", Kind::Int, &t[4..])?;
             }
+        }
+        if v >= 1100 && texture != 0 {
+            self.line(3, &format!("LegacyTextureID {texture},"));
         }
         self.line(3, &format!("TVertexAnimId {},", animation as i32));
         self.line(3, &format!("CoordId {coord},"));
