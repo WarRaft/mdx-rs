@@ -628,6 +628,12 @@ impl Ribbon {
             _ => None,
         })
     }
+    pub fn slot(&self, tag: &[u8; 4]) -> Option<&Track<u32>> {
+        self.tracks.iter().find_map(|(t, k)| match k {
+            RibbonTrack::Slot(k) if t == tag => Some(k),
+            _ => None,
+        })
+    }
 }
 
 fn read_ribbon(r: &mut Reader) -> BinResult<Ribbon> {
