@@ -221,6 +221,155 @@ impl GeosetAnimation {
     }
 }
 
+/// A value a track keys: a number, a vector, a quaternion.
+pub trait Value: Copy + std::fmt::Debug + PartialEq {
+    const SIZE: usize;
+    fn read(r: &mut Reader) -> BinResult<Self>;
+    fn write(&self, w: &mut Writer);
+}
+
+impl Value for f32 {
+    const SIZE: usize = 4;
+    fn read(r: &mut Reader) -> BinResult<f32> {
+        r.f32()
+    }
+    fn write(&self, w: &mut Writer) {
+        w.f32(*self);
+    }
+}
+
+impl<const N: usize> Value for [f32; N] {
+    const SIZE: usize = 4 * N;
+    fn read(r: &mut Reader) -> BinResult<[f32; N]> {
+        let mut out = [0.0; N];
+        for v in &mut out {
+            *v = r.f32()?;
+        }
+        Ok(out)
+    }
+    fn write(&self, w: &mut Writer) {
+        self.iter().for_each(|v| w.f32(*v));
+    }
+}
+
+impl<T: Value> Track<T> {
+    /// After its tag: the count, interpolation, global sequence, keys.
+    fn read(r: &mut Reader) -> BinResult<Track<T>> {
+        let count = r.u32()? as usize;
+        let interpolation = r.u32()?;
+        let global_sequence = r.i32()?;
+        let tangents = interpolation > 1;
+        let size = 4 + T::SIZE * if tangents { 3 } else { 1 };
+        if r.remaining() < count.saturating_mul(size) {
+            return Err(r.error(format!("{count} keys of {size} bytes don't fit")));
+        }
+        let keys = (0..count)
+            .map(|_| Ok(Key { frame: r.i32()?, value: T::read(r)?, tangents: if tangents { Some((T::read(r)?, T::read(r)?)) } else { None } }))
+            .collect::<BinResult<_>>()?;
+        Ok(Track { interpolation, global_sequence, keys })
+    }
+
+    fn write(&self, tag: &[u8; 4], w: &mut Writer) {
+        w.bytes(tag);
+        w.u32(self.keys.len() as u32);
+        w.u32(self.interpolation);
+        w.i32(self.global_sequence);
+        for k in &self.keys {
+            w.i32(k.frame);
+            k.value.write(w);
+            if let Some((a, b)) = &k.tangents {
+                a.write(w);
+                b.write(w);
+            }
+        }
+    }
+}
+
+/// A node's track, in the order the file has them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeTrack {
+    /// `KGTR`.
+    Translation(Track<[f32; 3]>),
+    /// `KGRT`: a quaternion, x, y, z, w.
+    Rotation(Track<[f32; 4]>),
+    /// `KGSC`.
+    Scaling(Track<[f32; 3]>),
+}
+
+/// A node of the model's skeleton (a bone, a helper ...): moved, turned
+/// and scaled about its pivot (`PIVT`, by its id), under its parent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub name: Fixed,
+    pub object_id: u32,
+    /// -1 (`u32::MAX`) for none.
+    pub parent_id: u32,
+    /// 0x8 billboarded, 0x1 don't inherit translation ... 0x100 a bone.
+    pub flags: u32,
+    pub tracks: Vec<NodeTrack>,
+}
+
+impl Node {
+    pub fn translation(&self) -> Option<&Track<[f32; 3]>> {
+        self.tracks.iter().find_map(|t| if let NodeTrack::Translation(t) = t { Some(t) } else { None })
+    }
+    pub fn rotation(&self) -> Option<&Track<[f32; 4]>> {
+        self.tracks.iter().find_map(|t| if let NodeTrack::Rotation(t) = t { Some(t) } else { None })
+    }
+    pub fn scaling(&self) -> Option<&Track<[f32; 3]>> {
+        self.tracks.iter().find_map(|t| if let NodeTrack::Scaling(t) = t { Some(t) } else { None })
+    }
+    pub fn parent(&self) -> Option<u32> {
+        (self.parent_id != u32::MAX).then_some(self.parent_id)
+    }
+}
+
+/// `BONE`: a node geosets' vertices are bound to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bone {
+    pub node: Node,
+    pub geoset_id: u32,
+    pub geoset_animation_id: u32,
+}
+
+fn read_node(r: &mut Reader) -> BinResult<Node> {
+    let at = r.pos();
+    let size = r.u32()? as usize;
+    if size < 96 {
+        return Err(BinError::new(at, format!("a node of {size} bytes")));
+    }
+    let mut n = Reader::new(r.bytes(size - 4)?);
+    let name = fixed(&mut n, 80)?;
+    let (object_id, parent_id, flags) = (n.u32()?, n.u32()?, n.u32()?);
+    let mut tracks = Vec::new();
+    while !n.is_empty() {
+        let tag = n.array::<4>()?;
+        tracks.push(match &tag {
+            b"KGTR" => NodeTrack::Translation(Track::read(&mut n)?),
+            b"KGRT" => NodeTrack::Rotation(Track::read(&mut n)?),
+            b"KGSC" => NodeTrack::Scaling(Track::read(&mut n)?),
+            _ => return Err(BinError::new(at + 4 + n.pos(), format!("a node's track {} unknown", show(&tag)))),
+        });
+    }
+    Ok(Node { name, object_id, parent_id, flags, tracks })
+}
+
+fn write_node(n: &Node, w: &mut Writer) {
+    let mut nw = Writer::new();
+    nw.bytes(&n.name.0);
+    nw.u32(n.object_id);
+    nw.u32(n.parent_id);
+    nw.u32(n.flags);
+    for t in &n.tracks {
+        match t {
+            NodeTrack::Translation(t) => t.write(b"KGTR", &mut nw),
+            NodeTrack::Rotation(t) => t.write(b"KGRT", &mut nw),
+            NodeTrack::Scaling(t) => t.write(b"KGSC", &mut nw),
+        }
+    }
+    sized(w, nw);
+}
+
 /// A chunk of the file, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Chunk {
@@ -233,6 +382,8 @@ pub enum Chunk {
     Geosets(Vec<Geoset>),
     Pivots(Vec<[f32; 3]>),
     GeosetAnimations(Vec<GeosetAnimation>),
+    Bones(Vec<Bone>),
+    Helpers(Vec<Node>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
     Other { tag: [u8; 4], data: Vec<u8> },
 }
@@ -269,6 +420,8 @@ impl Model {
     getter!(geosets, Geosets, Geoset);
     getter!(pivots, Pivots, [f32; 3]);
     getter!(geoset_animations, GeosetAnimations, GeosetAnimation);
+    getter!(bones, Bones, Bone);
+    getter!(helpers, Helpers, Node);
 
     /// Is geoset `index` shown at the start of the first sequence named
     /// `name` (any case; `Stand`), or of the first sequence without one?
@@ -327,6 +480,18 @@ impl Model {
                 Chunk::Pivots(p) => {
                     p.iter().flatten().for_each(|v| body.f32(*v));
                     *b"PIVT"
+                }
+                Chunk::Bones(b) => {
+                    for b in b {
+                        write_node(&b.node, &mut body);
+                        body.u32(b.geoset_id);
+                        body.u32(b.geoset_animation_id);
+                    }
+                    *b"BONE"
+                }
+                Chunk::Helpers(h) => {
+                    h.iter().for_each(|n| write_node(n, &mut body));
+                    *b"HELP"
                 }
                 Chunk::GeosetAnimations(g) => {
                     for a in g {
@@ -471,6 +636,26 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
             b"GLBS" => Chunk::GlobalSequences(items(&mut c, 4, |r| r.u32()).map_err(fail)?),
             b"TEXS" => Chunk::Textures(items(&mut c, 268, texture).map_err(fail)?),
             b"PIVT" => Chunk::Pivots(items(&mut c, 12, vec3).map_err(fail)?),
+            b"BONE" => Chunk::Bones(
+                (|| {
+                    let mut out = Vec::new();
+                    while !c.is_empty() {
+                        out.push(Bone { node: read_node(&mut c)?, geoset_id: c.u32()?, geoset_animation_id: c.u32()? });
+                    }
+                    Ok(out)
+                })()
+                .map_err(fail)?,
+            ),
+            b"HELP" => Chunk::Helpers(
+                (|| {
+                    let mut out = Vec::new();
+                    while !c.is_empty() {
+                        out.push(read_node(&mut c)?);
+                    }
+                    Ok(out)
+                })()
+                .map_err(fail)?,
+            ),
             b"GEOA" => Chunk::GeosetAnimations(
                 inclusive(&mut c, |r| {
                     Ok(GeosetAnimation { alpha: r.f32()?, flags: r.u32()?, color: vec3(r)?, geoset_id: r.u32()?, tracks: r.rest().to_vec() })

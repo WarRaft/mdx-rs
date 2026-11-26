@@ -43,7 +43,25 @@ fn model(version: u32) -> Model {
                 layers: vec![Layer { filter_mode: 0, shading: 0, texture_id: 0, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest: vec![] }],
             }]),
             Chunk::Geosets(vec![geoset]),
-            Chunk::Other { tag: *b"BONE", data: vec![1, 2, 3] },
+            Chunk::Bones(vec![Bone {
+                node: Node {
+                    name: Fixed::new("Root", 80),
+                    object_id: 0,
+                    parent_id: u32::MAX,
+                    flags: 0x100,
+                    tracks: vec![
+                        NodeTrack::Rotation(Track { interpolation: 1, global_sequence: -1, keys: vec![Key { frame: 0, value: [0.0, 0.0, 0.0, 1.0], tangents: None }] }),
+                        NodeTrack::Translation(Track {
+                            interpolation: 2,
+                            global_sequence: -1,
+                            keys: vec![Key { frame: 0, value: [0.0, 0.0, 1.0], tangents: Some(([0.0; 3], [0.0; 3])) }],
+                        }),
+                    ],
+                },
+                geoset_id: 0,
+                geoset_animation_id: u32::MAX,
+            }]),
+            Chunk::Other { tag: *b"ATCH", data: vec![1, 2, 3] },
             Chunk::GeosetAnimations(vec![GeosetAnimation { alpha: 1.0, flags: 0, color: [1.0; 3], geoset_id: 0, tracks: alpha_track(&[(0, 0.0), (2000, 1.0)]) }]),
             Chunk::Pivots(vec![[0.0; 3]]),
         ],
@@ -70,6 +88,8 @@ fn what_it_says_of_itself() {
     assert_eq!(m.geosets()[0].faces, [0, 1, 2]);
     assert_eq!(m.sequences()[0].name.text(), "Stand");
     assert!(m.global_sequences().is_empty());
+    let root = &m.bones()[0].node;
+    assert_eq!((root.name.text(), root.parent(), root.translation().unwrap().keys[0].value), ("Root".to_string(), None, [0.0, 0.0, 1.0]));
 }
 
 #[test]

@@ -24,7 +24,9 @@ length (80 bytes for a name, 260 for a path), zeros after the text.
 | `GEOS` | geosets, each after its size: `VRTX` `NRMS` `PTYP` `PCNT` `PVTX` `GNDX` `MTGC` `MATS` (each tag, count, items), material, selection group and flags, LOD and its name (after 800), extent, sequence extents, `TANG` and `SKIN` (1100 on), `UVAS` and its `UVBS` sets | `Geoset` |
 | `PIVT` | the nodes' pivots                                          | `[f32; 3]`s |
 | `GEOA` | geoset animations, each after its size: alpha, flags, colour, geoset; its tracks (`KGAO` alpha, `KGAC` colour) as bytes, the alpha one read on demand (`alpha_track`, `Model::shown`: is a geoset shown at the start of Stand) | `GeosetAnimation` |
-| others | `BONE`, `HELP`, `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
+| `BONE` | bones: a node each (after its size: name, object id, parent, flags, its tracks `KGTR` translation, `KGRT` rotation, `KGSC` scaling: count, interpolation, global sequence, keys with tangents for Hermite and Bezier), then its geoset and geoset animation | `Bone`, `Node`, `Track` |
+| `HELP` | helpers: nodes alone | `Node` |
+| others | `ATCH`, `PRE2`, `RIBB`, `EVTS`, `CLID`, `LITE`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
 
 A layer's first six fields (filter mode, shading, texture, texture
 animation, coordinate set, alpha) are the same in every version; what
@@ -35,8 +37,8 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
-Next: the nodes (`BONE`, `HELP` ...) and their tracks, for animation;
-MDL, the text form.
+Next: the other nodes (`ATCH`, `PRE2`, `RIBB`, `LITE` ...) and their
+tracks; MDL, the text form.
 
 ## Library
 
