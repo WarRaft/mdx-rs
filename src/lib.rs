@@ -576,12 +576,16 @@ fn write_emitter2(e: &Emitter2, w: &mut Writer) {
     sized(w, ew);
 }
 
-/// `LITE`: a light (as the versions up to 1100 have it): its node (its
-/// rotation turns a directional light), its kind (0 omni, 1
-/// directional, 2 ambient), attenuation, colour (blue, green, red) and
-/// intensity, its ambient colour and intensity; its tracks (`KLAS`
-/// `KLAE` attenuation, `KLAC` `KLAI` colour and intensity, `KLBC`
-/// `KLBI` ambient's, `KLAV` visibility) in order.
+/// `LITE`: a light: its node (its rotation turns a directional light),
+/// its kind (0 omni, 1 directional, 2 ambient), attenuation, colour
+/// (blue, green, red) and intensity, its ambient colour and intensity;
+/// Reforged's more by the version (as HiveWE reads them): from 1300
+/// whether it casts shadows (after its kind) and where they start and
+/// end, from 1200 their intensity, from 1600 its falloff (quadratic,
+/// linear) and damping; its tracks (`KLAS` `KLAE` attenuation, `KLAC`
+/// `KLAI` colour and intensity, `KLBC` `KLBI` ambient's, `KLAV`
+/// visibility; Reforged's `KLSS` `KLSE` `KLSI` shadows', `KLQF` `KLLF`
+/// `KLDA` falloff's) in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Light {
     pub node: Node,
@@ -592,6 +596,15 @@ pub struct Light {
     pub intensity: f32,
     pub ambient_color: [f32; 3],
     pub ambient_intensity: f32,
+    /// From 1300 (0 before).
+    pub shadows: u32,
+    /// From 1200.
+    pub shadow_intensity: f32,
+    /// From 1300.
+    pub shadow_start: f32,
+    pub shadow_end: f32,
+    /// From 1600: quadratic, linear falloff, damping.
+    pub falloff: [f32; 3],
     pub tracks: Vec<([u8; 4], LightTrack)>,
 }
 
@@ -611,37 +624,54 @@ impl Light {
     }
 }
 
-fn read_light(r: &mut Reader) -> BinResult<Light> {
+fn read_light(r: &mut Reader, version: u32) -> BinResult<Light> {
     let at = r.pos();
     let size = r.u32()? as usize;
     let mut l = Reader::new(r.bytes(size.checked_sub(4).ok_or_else(|| BinError::new(at, "a light of no size"))?)?);
     let node = read_node(&mut l)?;
     let kind = l.u32()?;
+    let shadows = if version >= 1300 { l.u32()? } else { 0 };
     let (attenuation_start, attenuation_end) = (l.f32()?, l.f32()?);
     let (color, intensity, ambient_color, ambient_intensity) = (vec3(&mut l)?, l.f32()?, vec3(&mut l)?, l.f32()?);
+    let shadow_intensity = if version >= 1200 { l.f32()? } else { 0.0 };
+    let (shadow_start, shadow_end) = if version >= 1300 { (l.f32()?, l.f32()?) } else { (0.0, 0.0) };
+    let falloff = if version >= 1600 { vec3(&mut l)? } else { [0.0; 3] };
     let mut tracks = Vec::new();
     while !l.is_empty() {
         let tag = l.array::<4>()?;
         let track = match &tag {
-            b"KLAS" | b"KLAE" | b"KLAI" | b"KLBI" | b"KLAV" => LightTrack::Number(Track::read(&mut l)?),
+            b"KLAS" | b"KLAE" | b"KLAI" | b"KLBI" | b"KLAV" | b"KLSS" | b"KLSE" | b"KLSI" | b"KLQF" | b"KLLF" | b"KLDA" => LightTrack::Number(Track::read(&mut l)?),
             b"KLAC" | b"KLBC" => LightTrack::Color(Track::read(&mut l)?),
             _ => return Err(BinError::new(at + 4 + l.pos(), format!("a light's track {} unknown", show(&tag)))),
         };
         tracks.push((tag, track));
     }
-    Ok(Light { node, kind, attenuation_start, attenuation_end, color, intensity, ambient_color, ambient_intensity, tracks })
+    Ok(Light { node, kind, attenuation_start, attenuation_end, color, intensity, ambient_color, ambient_intensity, shadows, shadow_intensity, shadow_start, shadow_end, falloff, tracks })
 }
 
-fn write_light(l: &Light, w: &mut Writer) {
+fn write_light(l: &Light, w: &mut Writer, version: u32) {
     let mut lw = Writer::new();
     write_node(&l.node, &mut lw);
     lw.u32(l.kind);
+    if version >= 1300 {
+        lw.u32(l.shadows);
+    }
     lw.f32(l.attenuation_start);
     lw.f32(l.attenuation_end);
     l.color.iter().for_each(|v| lw.f32(*v));
     lw.f32(l.intensity);
     l.ambient_color.iter().for_each(|v| lw.f32(*v));
     lw.f32(l.ambient_intensity);
+    if version >= 1200 {
+        lw.f32(l.shadow_intensity);
+    }
+    if version >= 1300 {
+        lw.f32(l.shadow_start);
+        lw.f32(l.shadow_end);
+    }
+    if version >= 1600 {
+        l.falloff.iter().for_each(|v| lw.f32(*v));
+    }
     for (tag, t) in &l.tracks {
         match t {
             LightTrack::Number(t) => t.write(tag, &mut lw),
@@ -761,7 +791,7 @@ pub enum Chunk {
     Bones(Vec<Bone>),
     Helpers(Vec<Node>),
     Emitters2(Vec<Emitter2>),
-    /// Up to version 1100; a later one's lights are kept as their bytes.
+    /// Every version's (Reforged's fields by its version).
     Lights(Vec<Light>),
     Ribbons(Vec<Ribbon>),
     /// Any other chunk (`BONE`, `HELP`, `PRE2` ...), its bytes.
@@ -885,7 +915,7 @@ impl Model {
                     *b"RIBB"
                 }
                 Chunk::Lights(l) => {
-                    l.iter().for_each(|l| write_light(l, &mut body));
+                    l.iter().for_each(|l| write_light(l, &mut body, version));
                     *b"LITE"
                 }
                 Chunk::GeosetAnimations(g) => {
@@ -1071,11 +1101,11 @@ pub fn parse(bytes: &[u8]) -> BinResult<Model> {
                 })()
                 .map_err(fail)?,
             ),
-            b"LITE" if version <= 1100 => Chunk::Lights(
+            b"LITE" => Chunk::Lights(
                 (|| {
                     let mut out = Vec::new();
                     while !c.is_empty() {
-                        out.push(read_light(&mut c)?);
+                        out.push(read_light(&mut c, version)?);
                     }
                     Ok(out)
                 })()
