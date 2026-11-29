@@ -214,6 +214,31 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
                 gravity: number(o, "gravity")?.map(|n| n as f32),
             },
         },
+        "set_light" => {
+            let kind = match o.get("kind") {
+                Some(Value::String(s)) => Some(crate::edit::LIGHT_KINDS.iter().position(|m| m.eq_ignore_ascii_case(s)).ok_or(format!("light kind {s:?}: {}", crate::edit::LIGHT_KINDS.join(", ")))? as u32),
+                _ => index(o, "kind")?,
+            };
+            let n = |k: &str| number(o, k).map(|n| n.map(|n| n as f32));
+            Op::SetLight {
+                name: string(o, "name")?.ok_or("`name` is needed")?,
+                set: crate::edit::LightFields {
+                    kind,
+                    attenuation_start: n("attenuation_start")?,
+                    attenuation_end: n("attenuation_end")?,
+                    color: fixed_numbers::<3>(o, "color")?,
+                    intensity: n("intensity")?,
+                    ambient_color: fixed_numbers::<3>(o, "ambient_color")?,
+                    ambient_intensity: n("ambient_intensity")?,
+                    shadows: flag(o, "shadows")?,
+                    shadow_intensity: n("shadow_intensity")?,
+                    shadow_start: n("shadow_start")?,
+                    shadow_end: n("shadow_end")?,
+                    falloff: fixed_numbers::<3>(o, "falloff")?,
+                },
+            }
+        }
+        "add_light" => Op::AddLight { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_ribbon" => Op::AddRibbon { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_emitter" => Op::AddEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "set_sequence" => Op::SetSequence { index: need(o, "index")?, name: string(o, "name")?, start: index(o, "start")?, end: index(o, "end")?, move_speed: f32_of("move_speed")?, rarity: f32_of("rarity")?, looping: flag(o, "looping")? },
@@ -296,7 +321,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light")),
     })
 }
 

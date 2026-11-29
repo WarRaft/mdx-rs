@@ -112,6 +112,14 @@
 //!   empty or as another, its keys and their interpolation, a global
 //!   sequence; deleted, the layers that had it none, those after renumbered.
 //!   A layer's: `SetLayer`'s `texture_animation`.
+//! - `SetLight`, `AddLight`: a light's (`LITE`, Retera's): its kind
+//!   (omnidirectional, directional, ambient), attenuation, colour and
+//!   intensity, ambient colour and intensity (red, green, blue: a static
+//!   colour as the file has it; its keys, blue first, aren't touched),
+//!   Reforged's shadows (from 1300), shadow
+//!   intensity (1200), falloff (1600); a value a track animates keeps its
+//!   keys (said). A new one under a node at a point: as another, or a
+//!   white omnidirectional one.
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -152,6 +160,8 @@ pub enum Op {
     SetGeosetMaterial { geoset: usize, material: usize },
     SetEmitter { name: String, set: Box<EmitterFields> },
     SetRibbon { name: String, set: RibbonFields },
+    SetLight { name: String, set: LightFields },
+    AddLight { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     AddRibbon { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     AddEmitter { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     /// `frame`: a key there; none: the alpha all through.
@@ -383,7 +393,7 @@ fn node_ids(m: &Model) -> Vec<(String, u32, u32)> {
 
 /// The chunks' order in a file (`BONE` goes before the first of those
 /// after it).
-const ORDER: [&[u8; 4]; 23] = [b"VERS", b"MODL", b"SEQS", b"GLBS", b"MTLS", b"TXAN", b"TEXS", b"GEOS", b"GEOA", b"BONE", b"LITE", b"HELP", b"ATCH", b"PIVT", b"PREM", b"PRE2", b"CORN", b"RIBB", b"CAMS", b"EVTS", b"CLID", b"FAFX", b"BPOS"];
+const ORDER: [&[u8; 4]; 23] = [b"VERS", b"MODL", b"SEQS", b"GLBS", b"MTLS", b"TEXS", b"TXAN", b"GEOS", b"GEOA", b"BONE", b"LITE", b"HELP", b"ATCH", b"PIVT", b"PREM", b"PRE2", b"CORN", b"RIBB", b"CAMS", b"EVTS", b"CLID", b"FAFX", b"BPOS"];
 
 fn chunk_tag(c: &Chunk) -> [u8; 4] {
     *match c {
@@ -513,6 +523,28 @@ pub struct RibbonFields {
     pub material: Option<u32>,
     pub gravity: Option<f32>,
 }
+
+/// A light's fields to set; each `None` left as it is. Colours red,
+/// green, blue.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LightFields {
+    /// 0 omnidirectional, 1 directional, 2 ambient.
+    pub kind: Option<u32>,
+    pub attenuation_start: Option<f32>,
+    pub attenuation_end: Option<f32>,
+    pub color: Option<[f32; 3]>,
+    pub intensity: Option<f32>,
+    pub ambient_color: Option<[f32; 3]>,
+    pub ambient_intensity: Option<f32>,
+    pub shadows: Option<bool>,
+    pub shadow_intensity: Option<f32>,
+    pub shadow_start: Option<f32>,
+    pub shadow_end: Option<f32>,
+    pub falloff: Option<[f32; 3]>,
+}
+
+/// A light's kinds, by name.
+pub const LIGHT_KINDS: [&str; 3] = ["Omnidirectional", "Directional", "Ambient"];
 
 /// A particle emitter's filter modes, by name.
 pub const EMITTER_FILTER_MODES: [&str; 5] = ["Blend", "Additive", "Modulate", "Modulate2x", "AlphaKey"];
@@ -2075,6 +2107,133 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             m.set_texture_animations(&anims);
             Ok(format!("texture animation {index}: {track:?} track set"))
+        }
+        Op::SetLight { name, set: f } => {
+            let version = m.version();
+            if let Some(k) = f.kind.filter(|k| *k as usize >= LIGHT_KINDS.len()) {
+                return Err(format!("light kind {k}: 0 to 2 ({})", LIGHT_KINDS.join(", ")));
+            }
+            let reforged: [(bool, u32, &str); 4] = [
+                (f.shadows.is_some() || f.shadow_start.is_some() || f.shadow_end.is_some(), 1300, "shadows"),
+                (f.shadow_intensity.is_some(), 1200, "shadow intensity"),
+                (f.falloff.is_some(), 1600, "falloff"),
+                (false, 0, ""),
+            ];
+            if let Some((_, v, what)) = reforged.iter().find(|(asked, v, _)| *asked && version < *v) {
+                return Err(format!("a light's {what}: from version {v} (the model's {version})"));
+            }
+            let ls = items_mut!(m, Lights).ok_or("the model has no lights")?;
+            let l = ls.iter_mut().find(|l| l.node.name.text() == *name).ok_or(format!("no light named {name:?}"))?;
+            let mut keyed = Vec::new();
+            let mut tag = |t: &[u8; 4], what: &'static str| {
+                if l.tracks.iter().any(|(x, _)| x == t) {
+                    keyed.push(what);
+                }
+            };
+            let pairs: [(bool, &[u8; 4], &'static str); 9] = [
+                (f.attenuation_start.is_some(), b"KLAS", "attenuation_start"),
+                (f.attenuation_end.is_some(), b"KLAE", "attenuation_end"),
+                (f.color.is_some(), b"KLAC", "color"),
+                (f.intensity.is_some(), b"KLAI", "intensity"),
+                (f.ambient_color.is_some(), b"KLBC", "ambient_color"),
+                (f.ambient_intensity.is_some(), b"KLBI", "ambient_intensity"),
+                (f.shadow_start.is_some(), b"KLSS", "shadow_start"),
+                (f.shadow_end.is_some(), b"KLSE", "shadow_end"),
+                (f.shadow_intensity.is_some(), b"KLSI", "shadow_intensity"),
+            ];
+            for (asked, t, what) in pairs {
+                if asked {
+                    tag(t, what);
+                }
+            }
+            if let Some(v) = f.kind {
+                l.kind = v;
+            }
+            if let Some(v) = f.attenuation_start {
+                l.attenuation_start = v;
+            }
+            if let Some(v) = f.attenuation_end {
+                l.attenuation_end = v;
+            }
+            if let Some(v) = f.color {
+                l.color = v;
+            }
+            if let Some(v) = f.intensity {
+                l.intensity = v;
+            }
+            if let Some(v) = f.ambient_color {
+                l.ambient_color = v;
+            }
+            if let Some(v) = f.ambient_intensity {
+                l.ambient_intensity = v;
+            }
+            if let Some(v) = f.shadows {
+                l.shadows = v as u32;
+            }
+            if let Some(v) = f.shadow_intensity {
+                l.shadow_intensity = v;
+            }
+            if let Some(v) = f.shadow_start {
+                l.shadow_start = v;
+            }
+            if let Some(v) = f.shadow_end {
+                l.shadow_end = v;
+            }
+            if let Some(v) = f.falloff {
+                l.falloff = v;
+            }
+            let said = if keyed.is_empty() { String::new() } else { format!(" (a track keys {}: its keys stand)", keyed.join(", ")) };
+            Ok(format!("light {name:?} set: {}{said}", LIGHT_KINDS[l.kind.min(2) as usize]))
+        }
+        Op::AddLight { name, parent, pivot, like } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let ids = node_ids(m);
+            if ids.iter().any(|n| n.0 == *name) {
+                return Err(format!("a node is named {name:?} already"));
+            }
+            let parent_id = match parent {
+                Some(p) => ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1,
+                None => u32::MAX,
+            };
+            let mut l = match like {
+                Some(x) => m.lights().iter().find(|l| l.node.name.text() == *x).cloned().ok_or(format!("no light named {x:?}"))?,
+                None => crate::Light {
+                    node: Node { name: Fixed::new("", 80), object_id: 0, parent_id: u32::MAX, flags: 0x200, tracks: Vec::new() },
+                    kind: 0,
+                    attenuation_start: 80.0,
+                    attenuation_end: 200.0,
+                    color: [1.0; 3],
+                    intensity: 1.0,
+                    ambient_color: [1.0; 3],
+                    ambient_intensity: 0.0,
+                    shadows: 0,
+                    shadow_intensity: 0.0,
+                    shadow_start: 0.0,
+                    shadow_end: 0.0,
+                    falloff: [0.0; 3],
+                    tracks: Vec::new(),
+                },
+            };
+            let pivots = m.pivots().len() as u32;
+            let id = ids.iter().map(|n| n.1 + 1).max().unwrap_or(0).max(pivots);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Pivots(_))) {
+                let at = place_of(m, b"PIVT");
+                m.chunks.insert(at, Chunk::Pivots(Vec::new()));
+            }
+            let p = items_mut!(m, Pivots).expect("made");
+            p.resize(id as usize, [0.0; 3]);
+            p.push(*pivot);
+            l.node.name = Fixed::new(name, 80);
+            l.node.object_id = id;
+            l.node.parent_id = parent_id;
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Lights(_))) {
+                let at = place_of(m, b"LITE");
+                m.chunks.insert(at, Chunk::Lights(Vec::new()));
+            }
+            items_mut!(m, Lights).expect("made").push(l);
+            Ok(format!("light {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

@@ -26,7 +26,7 @@ length (80 bytes for a name, 260 for a path), zeros after the text.
 | `GEOA` | geoset animations, each after its size: alpha, flags, colour, geoset; its tracks (`KGAO` alpha, `KGAC` colour) as bytes, each read on demand (`alpha_track`, `color_track`; `Model::shown`: is a geoset shown at the start of Stand) | `GeosetAnimation` |
 | `BONE` | bones: a node each (after its size: name, object id, parent, flags, its tracks `KGTR` translation, `KGRT` rotation, `KGSC` scaling: count, interpolation, global sequence, keys with tangents for Hermite and Bezier), then its geoset and geoset animation | `Bone`, `Node`, `Track` |
 | `HELP` | helpers: nodes alone | `Node` |
-| `LITE` | lights (up to version 1100; a later one's are kept as bytes), each after its size: its node (it turns a directional light), its kind (0 omni, 1 directional, 2 ambient), attenuation, colour (blue, green, red) and intensity, its ambient colour and intensity; its tracks (`KLAS` `KLAE` `KLAC` `KLAI` `KLBC` `KLBI` `KLAV`) in order | `Light` |
+| `LITE` | lights (up to version 1100; a later one's are kept as bytes), each after its size: its node (it turns a directional light), its kind (0 omni, 1 directional, 2 ambient), attenuation, colour (red, green, blue; a colour track's keys blue, green, red, as the game reads them — Waric's `MDLX_GetAnimatedColor`; the MDL text has all of them blue first) and intensity, its ambient colour and intensity; its tracks (`KLAS` `KLAE` `KLAC` `KLAI` `KLBC` `KLBI` `KLAV`) in order | `Light` |
 | `PRE2` | particle emitters, each after its size: its node, speed, variation, latitude, gravity, life span, emission rate, length, width, filter mode, rows, columns, head or tail, tail length, time middle, three segments' colours, alphas and scaling, the head's and tail's cells (start, end, repeat; before and after the middle), texture, squirt, priority plane, replaceable id; its tracks (`KP2S` `KP2R` `KP2L` `KP2G` `KP2E` `KP2N` `KP2W` `KP2V`) in order | `Emitter2` |
 | `RIBB` | ribbon emitters, each after its size: its node, height above and below, alpha, colour (RGB), life span, texture cell, segments a second, rows, columns, material, gravity; its tracks (`KRHA` `KRHB` `KRAL` `KRCO` `KRTX` `KRVS`) in order | `Ribbon` (`number`, `color`, `slot` tracks) |
 | others | `ATCH`, `EVTS`, `CLID`, `CAMS`, `TXAN`, `CORN`, `FAFX`, `BPOS` ... | their bytes, as they are |
@@ -164,6 +164,10 @@ reads them, `set_texture_animations` writes them, byte for byte as the
 game's): added (empty or as another), deleted (the layers with it none,
 later ones renumbered), their keys and tracks set; a layer's by
 `SetLayer`'s `texture_animation`.
+
+Lights (`LITE`): `SetLight` (kind, attenuation, colours and intensities,
+Reforged's shadows and falloff by the version; keyed ones said),
+`AddLight` (as another, or a white omnidirectional one).
 
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.

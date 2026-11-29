@@ -412,6 +412,9 @@ fn texture_animations_added_keyed_and_deleted() {
     let a = &m.texture_animations()[0];
     assert_eq!((a.translation.as_ref().unwrap().keys.len(), a.rotation.is_some(), a.scaling.is_none()), (2, true, true));
     assert_eq!(m.materials()[0].layers[0].texture_animation_id, 0);
+    let order: Vec<[u8; 4]> = m.chunks.iter().map(chunk_tag).collect();
+    let at = |t: &[u8; 4]| order.iter().position(|x| x == t).unwrap();
+    assert!(at(b"TEXS") < at(b"TXAN") && at(b"TXAN") < at(b"GEOS"), "{order:?}");
     let back = crate::parse(&m.to_bytes().unwrap()).unwrap();
     assert_eq!(back.texture_animations(), m.texture_animations());
     assert!(crate::mdl::to_mdl(&m).unwrap().contains("TVertexAnim"));
@@ -423,4 +426,22 @@ fn texture_animations_added_keyed_and_deleted() {
     apply(&mut m, &Op::DeleteTextureAnimation { index: 0 }).unwrap();
     assert!(!m.chunks.iter().any(|c| matches!(c, crate::Chunk::Other { tag, .. } if tag == b"TXAN")));
     assert!(apply(&mut m, &Op::SetTextureAnimationKey { index: 0, track: TrackKind::Scaling, frame: 0, value: vec![1.0; 3], in_tan: None, out_tan: None }).is_err());
+}
+
+#[test]
+fn lights_added_and_set() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddLight { name: "Glow".into(), parent: Some("Root".into()), pivot: [0.0, 0.0, 60.0], like: None }).unwrap();
+    let l = &m.lights()[0];
+    assert_eq!((l.node.object_id, l.node.parent_id, l.node.flags, m.pivots()[1]), (1, 0, 0x200, [0.0, 0.0, 60.0]));
+    apply(&mut m, &Op::SetLight { name: "Glow".into(), set: LightFields { kind: Some(1), color: Some([1.0, 0.5, 0.0]), intensity: Some(2.0), ..Default::default() } }).unwrap();
+    let l = &m.lights()[0];
+    // A static colour red, green, blue, as the file has it.
+    assert_eq!((l.kind, l.color, l.intensity), (1, [1.0, 0.5, 0.0], 2.0));
+    assert!(apply(&mut m, &Op::SetLight { name: "Glow".into(), set: LightFields { falloff: Some([1.0; 3]), ..Default::default() } }).is_err());
+    apply(&mut m, &Op::AddLight { name: "Glow2".into(), parent: None, pivot: [0.0; 3], like: Some("Glow".into()) }).unwrap();
+    assert_eq!((m.lights()[1].color, m.lights()[1].node.object_id), ([1.0, 0.5, 0.0], 2));
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+    let text = crate::mdl::to_mdl(&m).unwrap();
+    assert!(text.contains("Light \"Glow2\"") && text.contains("Directional"), "{text}");
 }

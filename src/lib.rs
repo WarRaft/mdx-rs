@@ -150,7 +150,7 @@ pub struct GeosetAnimation {
     pub alpha: f32,
     /// 1: drop shadow, 2: the colour applies.
     pub flags: u32,
-    /// Blue, green, red, as the file has it.
+    /// Red, green, blue (a static colour's order; the keys' blue first).
     pub color: [f32; 3],
     pub geoset_id: u32,
     pub tracks: Vec<u8>,
@@ -244,7 +244,7 @@ impl GeosetAnimation {
         self.read_tracks().0
     }
 
-    /// The colour track (`KGAC`: blue, green, red), when it has one.
+    /// The colour track (`KGAC`: its keys blue, green, red), when it has one.
     pub fn color_track(&self) -> Option<Track<[f32; 3]>> {
         self.read_tracks().1
     }
@@ -634,7 +634,8 @@ fn write_emitter2(e: &Emitter2, w: &mut Writer) {
 
 /// `LITE`: a light: its node (its rotation turns a directional light),
 /// its kind (0 omni, 1 directional, 2 ambient), attenuation, colour
-/// (blue, green, red) and intensity, its ambient colour and intensity;
+/// (red, green, blue; its tracks' keys blue, green, red, as the game
+/// reads them) and intensity, its ambient colour and intensity;
 /// Reforged's more by the version (as HiveWE reads them): from 1300
 /// whether it casts shadows (after its kind) and where they start and
 /// end, from 1200 their intensity, from 1600 its falloff (quadratic,
@@ -738,7 +739,7 @@ fn write_light(l: &Light, w: &mut Writer, version: u32) {
 }
 
 /// `RIBB`: a ribbon emitter: its node; the ribbon's height above and
-/// below it, alpha, colour (blue, green, red), how long a segment lasts
+/// below it, alpha, colour (red, green, blue; its keys blue first), how long a segment lasts
 /// (seconds), its texture's cell (`texture_slot` of `rows` by
 /// `columns`), segments a second, its material, gravity; its tracks
 /// (`KRHA` `KRHB` height above and below, `KRAL` alpha, `KRCO` colour,
@@ -988,8 +989,8 @@ impl Model {
             }
             (Some(i), false) => self.chunks[i] = Chunk::Other { tag: *b"TXAN", data },
             (None, false) => {
-                // Before the textures, after the materials (the file's order).
-                let i = self.chunks.iter().position(|c| matches!(c, Chunk::Textures(_) | Chunk::Geosets(_))).unwrap_or(self.chunks.len());
+                // After the textures, before the geosets (the game's files' order).
+                let i = self.chunks.iter().position(|c| matches!(c, Chunk::Geosets(_) | Chunk::GeosetAnimations(_) | Chunk::Bones(_))).unwrap_or(self.chunks.len());
                 self.chunks.insert(i, Chunk::Other { tag: *b"TXAN", data });
             }
             (None, true) => {}
