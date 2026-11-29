@@ -267,6 +267,15 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
         }
         "delete_camera" => Op::DeleteCamera { name: string(o, "name")?.ok_or("`name` is needed")? },
+        "add_sequence" => Op::AddSequence {
+            name: string(o, "name")?.ok_or("`name` is needed")?,
+            start: index(o, "start")?,
+            length: index(o, "length")?,
+            copy_of: index(o, "copy_of")?.map(|i| i as usize),
+            looping: flag(o, "looping")?,
+            move_speed: number(o, "move_speed")?.map(|n| n as f32),
+            rarity: number(o, "rarity")?.map(|n| n as f32),
+        },
         "add_light" => Op::AddLight { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_ribbon" => Op::AddRibbon { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_emitter" => Op::AddEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
@@ -350,7 +359,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment, set_camera, add_camera, delete_camera")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment, set_camera, add_camera, delete_camera, add_sequence")),
     })
 }
 

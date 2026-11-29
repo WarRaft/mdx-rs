@@ -179,6 +179,11 @@ Cameras (`CAMS`, kept as bytes; `Model::camera_bytes` and
 position, target, field of view, near, far; its tracks kept),
 `AddCamera` (as another or anew), `DeleteCamera`.
 
+Animations: `AddSequence` (empty, or a copy of another: `Model::copy_frames`
+copies every key of its frames, of every track the model has, the
+chunks kept as bytes' too, and the events' frames; each geoset an extent
+for it).
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

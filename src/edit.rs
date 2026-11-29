@@ -130,6 +130,10 @@
 //!   field of view (radians), near and far; its tracks kept. A new one as
 //!   another, or at a place looking at a point; deleted (no node names a
 //!   camera).
+//! - `AddSequence`: an animation added (Retera's): empty, or a copy of
+//!   another (every key of its frames copied to the new ones:
+//!   `Model::copy_frames`), after the last unless placed; each geoset its
+//!   extent for it.
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -185,6 +189,8 @@ pub enum Op {
     DeleteGeosetAlphaKey { geoset: usize, frame: i32 },
     SetSequence { index: usize, name: Option<String>, start: Option<u32>, end: Option<u32>, move_speed: Option<f32>, rarity: Option<f32>, looping: Option<bool> },
     DeleteSequence { index: usize },
+    /// `copy_of`: an animation's index; `length` without one (1000).
+    AddSequence { name: String, start: Option<u32>, length: Option<u32>, copy_of: Option<usize>, looping: Option<bool>, move_speed: Option<f32>, rarity: Option<f32> },
     RenameNode { name: String, to: String },
     DeleteGeoset { index: usize },
     Scale { factor: f32 },
@@ -946,6 +952,58 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
                 bit(&mut s.flags, 1, Some(!l));
             }
             Ok(format!("animation {index}: {:?} {}-{}, move speed {}, rarity {}, {}", s.name.text(), s.start, s.end, s.move_speed, s.rarity, if s.flags & 1 != 0 { "not looping" } else { "looping" }))
+        }
+        Op::AddSequence { name, start, length, copy_of, looping, move_speed, rarity } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let seqs = m.sequences().to_vec();
+            let source = match copy_of {
+                Some(i) => Some(seqs.get(*i).cloned().ok_or(format!("no animation {i}: there are {}", seqs.len()))?),
+                None => None,
+            };
+            let length = match &source {
+                Some(s) => s.end - s.start,
+                None => length.unwrap_or(1000),
+            };
+            let begin = match start {
+                Some(s) => *s,
+                // After the last, rounded up to a hundred, a hundred on.
+                None => seqs.iter().map(|s| s.end).max().map_or(0, |e| (e / 100 + 2) * 100),
+            };
+            let end = begin.checked_add(length).ok_or("the frames run past the largest")?;
+            if let Some(o) = seqs.iter().find(|s| s.start <= end && begin <= s.end) {
+                return Err(format!("frames {begin}-{end} overlap {:?} ({}-{})", o.name.text(), o.start, o.end));
+            }
+            let model_extent = m.info().map(|i| i.extent).unwrap_or(crate::Extent { radius: 0.0, min: [0.0; 3], max: [0.0; 3] });
+            let mut new = source.clone().unwrap_or(crate::Sequence { name: Fixed::new("", 80), start: 0, end: 0, move_speed: 0.0, flags: 0, rarity: 0.0, sync_point: 0, extent: model_extent });
+            new.name = Fixed::new(name, 80);
+            (new.start, new.end) = (begin, end);
+            if let Some(l) = looping {
+                bit(&mut new.flags, 1, Some(!l));
+            }
+            if let Some(v) = move_speed {
+                new.move_speed = *v;
+            }
+            if let Some(v) = rarity {
+                new.rarity = *v;
+            }
+            let keys = match &source {
+                Some(s) => m.copy_frames(s.start, s.end, begin),
+                None => 0,
+            };
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Sequences(_))) {
+                let at = place_of(m, b"SEQS");
+                m.chunks.insert(at, Chunk::Sequences(Vec::new()));
+            }
+            let index = seqs.len();
+            items_mut!(m, Sequences).expect("made").push(new);
+            for g in items_mut!(m, Geosets).into_iter().flatten() {
+                let e = copy_of.and_then(|i| g.sequence_extents.get(i).copied()).unwrap_or(g.extent);
+                g.sequence_extents.push(e);
+            }
+            let from = source.map(|s| format!(", a copy of {:?}: {keys} keys", s.name.text())).unwrap_or_default();
+            Ok(format!("animation {index} {name:?} added at {begin}-{end}{from}"))
         }
         Op::DeleteSequence { index } => {
             let seqs = items_mut!(m, Sequences).ok_or("the model has no animations")?;

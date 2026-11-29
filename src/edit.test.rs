@@ -482,3 +482,28 @@ fn cameras_added_set_and_deleted() {
     apply(&mut m, &Op::DeleteCamera { name: "Far".into() }).unwrap();
     assert!(m.cameras().is_empty() && !m.chunks.iter().any(|c| matches!(c, crate::Chunk::Other { tag, .. } if tag == b"CAMS")));
 }
+
+#[test]
+fn sequences_added_empty_and_copied() {
+    let mut m = quad();
+    // The plain model's Stand, 0-1000.
+    let stand = m.sequences().iter().position(|s| s.name.text() == "Stand").unwrap();
+    assert!(apply(&mut m, &Op::AddSequence { name: "Clash".into(), start: Some(500), length: Some(10), copy_of: None, looping: None, move_speed: None, rarity: None }).is_err());
+    apply(&mut m, &Op::AddSequence { name: "Walk".into(), start: None, length: Some(800), copy_of: None, looping: Some(true), move_speed: Some(270.0), rarity: None }).unwrap();
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Translation, frame: 0, value: vec![0.0, 0.0, 0.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Translation, frame: 500, value: vec![0.0, 0.0, 10.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetGeosetAlpha { geoset: 0, frame: Some(1000), alpha: 0.0 }).unwrap();
+    let said = apply(&mut m, &Op::AddSequence { name: "Stand - 2".into(), start: None, length: None, copy_of: Some(stand), looping: None, move_speed: Some(100.0), rarity: None }).unwrap();
+    let s = m.sequences().last().unwrap().clone();
+    assert_eq!((s.name.text(), s.end - s.start, s.move_speed, s.flags & 1), ("Stand - 2".to_string(), 1000, 100.0, 0), "{said}");
+    let k: Vec<i32> = m.bones().iter().find(|b| b.node.name.text() == "Root").unwrap().node.tracks.iter().flat_map(|t| match t {
+        crate::NodeTrack::Translation(t) => t.keys.iter().map(|k| k.frame).collect::<Vec<_>>(),
+        _ => vec![],
+    }).collect();
+    let start = s.start as i32;
+    assert!(k.contains(&start) && k.contains(&(start + 500)), "{k:?}");
+    let alpha: Vec<i32> = m.geoset_animations()[0].alpha_track().unwrap().keys.iter().map(|k| k.frame).collect();
+    assert!(alpha.contains(&(start + 1000)), "{alpha:?}");
+    assert_eq!(m.geosets()[0].sequence_extents.len(), m.sequences().len());
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}

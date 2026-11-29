@@ -514,6 +514,87 @@ fn write_node(n: &Node, w: &mut Writer) {
     sized(w, nw);
 }
 
+/// The size of a value of the tracks kept as bytes, by tag.
+fn track_value_size(tag: &[u8]) -> Option<usize> {
+    Some(match tag {
+        b"KGAO" | b"KMTA" | b"KMTF" | b"KMTE" | b"KFCA" | b"KFTC" | b"KATV" | b"KCRL" => 4,
+        b"KGAC" | b"KFC3" | b"KCTR" | b"KTTR" => 12,
+        _ => return None,
+    })
+}
+
+/// Tracks kept as bytes (one after another to the end, each a tag
+/// [`track_value_size`] knows), their keys of frames `a` to `b` copied
+/// `shift` on (a global sequence's left alone, keys there replaced): the
+/// bytes and how many keys; `None` when they don't read so.
+fn copy_track_bytes(buf: &[u8], a: i32, b: i32, shift: i32) -> Option<(Vec<u8>, usize)> {
+    let mut r = Reader::new(buf);
+    let mut w = Writer::new();
+    let mut n = 0;
+    while !r.is_empty() {
+        let tag = r.bytes(4).ok()?.to_vec();
+        let vs = track_value_size(&tag)?;
+        let (count, interp, global) = (r.u32().ok()? as usize, r.u32().ok()?, r.i32().ok()?);
+        let size = 4 + vs * if interp > 1 { 3 } else { 1 };
+        let keys: Vec<Vec<u8>> = (0..count).map(|_| r.bytes(size).map(<[u8]>::to_vec)).collect::<Result<_, _>>().ok()?;
+        let frame = |k: &Vec<u8>| i32::from_le_bytes([k[0], k[1], k[2], k[3]]);
+        let mut out = keys.clone();
+        if global < 0 {
+            let copies: Vec<Vec<u8>> = keys
+                .iter()
+                .filter(|k| (a..=b).contains(&frame(k)))
+                .map(|k| {
+                    let mut c = k.clone();
+                    c[..4].copy_from_slice(&(frame(k) + shift).to_le_bytes());
+                    c
+                })
+                .collect();
+            n += copies.len();
+            out.retain(|k| !(a + shift..=b + shift).contains(&frame(k)) || copies.is_empty());
+            out.extend(copies);
+            out.sort_by_key(frame);
+        }
+        w.bytes(&tag);
+        w.u32(out.len() as u32);
+        w.u32(interp);
+        w.i32(global);
+        out.iter().for_each(|k| w.bytes(k));
+    }
+    Some((w.into_bytes(), n))
+}
+
+/// The events' (`EVTS`) frames of `a` to `b` copied `shift` on: the
+/// chunk's bytes and how many; `None` when they don't read so.
+fn copy_event_frames(data: &[u8], a: i32, b: i32, shift: i32) -> Option<(Vec<u8>, usize)> {
+    let mut r = Reader::new(data);
+    let mut w = Writer::new();
+    let mut n = 0;
+    while !r.is_empty() {
+        let node = read_node(&mut r).ok()?;
+        write_node(&node, &mut w);
+        if r.remaining() >= 4 && &data[r.pos()..r.pos() + 4] == b"KEVT" {
+            r.bytes(4).ok()?;
+            let count = r.u32().ok()?;
+            let global = r.i32().ok()?;
+            let mut frames: Vec<u32> = (0..count).map(|_| r.u32()).collect::<Result<_, _>>().ok()?;
+            if global < 0 {
+                let copies: Vec<u32> = frames.iter().filter(|f| (a..=b).contains(&(**f as i32))).map(|f| (*f as i32 + shift) as u32).collect();
+                n += copies.len();
+                if !copies.is_empty() {
+                    frames.retain(|f| !(a + shift..=b + shift).contains(&(*f as i32)));
+                    frames.extend(copies);
+                    frames.sort_unstable();
+                }
+            }
+            w.bytes(b"KEVT");
+            w.u32(frames.len() as u32);
+            w.i32(global);
+            frames.iter().for_each(|f| w.u32(*f));
+        }
+    }
+    Some((w.into_bytes(), n))
+}
+
 /// `PRE2`: a particle emitter (its node, its particles' look and life,
 /// its tracks: `KP2S` speed, `KP2R` variation, `KP2L` latitude, `KP2G`
 /// gravity, `KP2E` emission rate, `KP2N` length, `KP2W` width, `KP2V`
@@ -1131,6 +1212,140 @@ impl Model {
             }
             (None, true) => {}
         }
+    }
+
+    /// Every key of frames `a` to `b` copied to start at `to` (an
+    /// animation copied): each track of the nodes, the geosets'
+    /// animations, the layers, the particle emitters, lights, ribbons,
+    /// texture animations, attachment points and cameras, and the events'
+    /// frames; a global sequence's track left alone, keys already there
+    /// replaced. How many keys were copied.
+    pub fn copy_frames(&mut self, a: u32, b: u32, to: u32) -> usize {
+        let (a, b, shift) = (a as i32, b as i32, to as i32 - a as i32);
+        fn typed<T: Copy>(t: &mut Track<T>, a: i32, b: i32, shift: i32) -> usize {
+            if t.global_sequence >= 0 {
+                return 0;
+            }
+            let copies: Vec<Key<T>> = t.keys.iter().filter(|k| k.frame >= a && k.frame <= b).map(|k| Key { frame: k.frame + shift, ..*k }).collect();
+            let n = copies.len();
+            t.keys.retain(|k| k.frame < a + shift || k.frame > b + shift);
+            t.keys.extend(copies);
+            t.keys.sort_by_key(|k| k.frame);
+            n
+        }
+        let mut n = 0;
+        let node = |nd: &mut Node, n: &mut usize| {
+            for t in &mut nd.tracks {
+                *n += match t {
+                    NodeTrack::Translation(t) | NodeTrack::Scaling(t) => typed(t, a, b, shift),
+                    NodeTrack::Rotation(t) => typed(t, a, b, shift),
+                };
+            }
+        };
+        let anims = self.texture_animations();
+        let mut attachments = self.attachments();
+        let mut cameras = self.camera_bytes();
+        for c in &mut self.chunks {
+            match c {
+                Chunk::Bones(v) => v.iter_mut().for_each(|x| node(&mut x.node, &mut n)),
+                Chunk::Helpers(v) => v.iter_mut().for_each(|x| node(x, &mut n)),
+                Chunk::Lights(v) => {
+                    for l in v {
+                        node(&mut l.node, &mut n);
+                        for (_, t) in &mut l.tracks {
+                            n += match t {
+                                LightTrack::Number(t) => typed(t, a, b, shift),
+                                LightTrack::Color(t) => typed(t, a, b, shift),
+                            };
+                        }
+                    }
+                }
+                Chunk::Emitters2(v) => {
+                    for e in v {
+                        node(&mut e.node, &mut n);
+                        e.tracks.iter_mut().for_each(|(_, t)| n += typed(t, a, b, shift));
+                    }
+                }
+                Chunk::Ribbons(v) => {
+                    for r in v {
+                        node(&mut r.node, &mut n);
+                        for (_, t) in &mut r.tracks {
+                            n += match t {
+                                RibbonTrack::Number(t) => typed(t, a, b, shift),
+                                RibbonTrack::Color(t) => typed(t, a, b, shift),
+                                RibbonTrack::Slot(t) => typed(t, a, b, shift),
+                            };
+                        }
+                    }
+                }
+                Chunk::GeosetAnimations(v) => {
+                    for g in v {
+                        if let Some((bytes, k)) = copy_track_bytes(&g.tracks, a, b, shift) {
+                            g.tracks = bytes;
+                            n += k;
+                        }
+                    }
+                }
+                Chunk::Materials(v) => {
+                    for l in v.iter_mut().flat_map(|m| m.layers.iter_mut()) {
+                        // Its tracks after whatever comes before them (Reforged's more).
+                        let at = (0..=l.rest.len()).step_by(4).find(|o| *o == l.rest.len() || copy_track_bytes(&l.rest[*o..], 0, 0, 0).is_some());
+                        if let Some(o) = at.filter(|o| *o < l.rest.len())
+                            && let Some((bytes, k)) = copy_track_bytes(&l.rest[o..], a, b, shift)
+                        {
+                            l.rest.truncate(o);
+                            l.rest.extend(bytes);
+                            n += k;
+                        }
+                    }
+                }
+                Chunk::Other { tag, data } if tag == b"EVTS" => {
+                    if let Some((bytes, k)) = copy_event_frames(data, a, b, shift) {
+                        *data = bytes;
+                        n += k;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut anims = anims;
+        for t in &mut anims {
+            for x in [&mut t.translation, &mut t.scaling] {
+                if let Some(x) = x {
+                    n += typed(x, a, b, shift);
+                }
+            }
+            if let Some(x) = &mut t.rotation {
+                n += typed(x, a, b, shift);
+            }
+        }
+        if !anims.is_empty() {
+            self.set_texture_animations(&anims);
+        }
+        for at in &mut attachments {
+            node(&mut at.node, &mut n);
+            if let Some((bytes, k)) = copy_track_bytes(&at.rest, a, b, shift) {
+                at.rest = bytes;
+                n += k;
+            }
+        }
+        if !attachments.is_empty() {
+            self.set_attachments(&attachments);
+        }
+        for (head, body) in &mut cameras {
+            let o = if matches!(*head >> 24, 1 | 2) { 128 } else { 116 };
+            if body.len() > o
+                && let Some((bytes, k)) = copy_track_bytes(&body[o..], a, b, shift)
+            {
+                body.truncate(o);
+                body.extend(bytes);
+                n += k;
+            }
+        }
+        if !cameras.is_empty() {
+            self.set_camera_bytes(&cameras);
+        }
+        n
     }
 
     getter!(sequences, Sequences, Sequence);
