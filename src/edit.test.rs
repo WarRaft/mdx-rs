@@ -1,6 +1,12 @@
 use super::*;
 use crate::tests::model;
 
+macro_rules! items_mut {
+    ($model:expr, $variant:ident) => {
+        $model.chunks.iter_mut().find_map(|c| if let Chunk::$variant(v) = c { Some(v) } else { None })
+    };
+}
+
 #[test]
 fn sets_fields_and_says_what() {
     let mut m = model(800);
@@ -218,4 +224,66 @@ fn an_animation_imported_after_the_last() {
     assert_eq!(m.geosets()[0].sequence_extents.len(), 2);
     // Its frames overlapping another's: no.
     assert!(apply(&mut m, &Op::ImportSequence { from: Box::new(src), sequence: 0, name: Some("Walk 2".into()), start: Some(1500) }).is_err());
+}
+
+/// A quad of two triangles, flat at z 0 (normals up), and one more
+/// triangle standing at x 0 (normals along x): five vertices, the
+/// standing one sharing the place of vertex 0.
+fn quad() -> Model {
+    let mut m = plain(800);
+    let g = &mut items_mut!(m, Geosets).unwrap()[0];
+    g.vertices = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 10.0, 10.0]];
+    g.normals = vec![[0.0, 0.0, 1.0]; 6];
+    g.uv_sets = vec![vec![[0.0; 2]; 6]];
+    g.vertex_groups = vec![0; 6];
+    g.faces = vec![0, 1, 2, 0, 2, 3, 4, 3, 5];
+    g.face_groups = vec![9];
+    m
+}
+
+#[test]
+fn a_geoset_split() {
+    let mut m = quad();
+    apply(&mut m, &Op::SplitGeoset { geoset: 0, vertices: Vertices::Box { min: [-1.0, -1.0, -1.0], max: [1.0, 11.0, 11.0] } }).unwrap();
+    let (a, b) = (&m.geosets()[0], &m.geosets()[1]);
+    assert_eq!((a.vertices.len(), a.faces.len(), b.vertices.len(), b.faces.clone()), (4, 6, 3, vec![1, 0, 2]));
+    assert_eq!(b.vertices, [[0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 10.0, 10.0]]);
+    // Its visibility copied.
+    assert_eq!(m.geoset_animations().iter().map(|a| a.geoset_id).collect::<Vec<_>>(), [0, 1]);
+    assert!(apply(&mut m, &Op::SplitGeoset { geoset: 1, vertices: Vertices::All }).is_err());
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}
+
+#[test]
+fn team_colour_added() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddTeamColor { geoset: 0, vertices: None }).unwrap();
+    let mat = &m.materials()[1];
+    let tc = &m.textures()[mat.layers[0].texture_id as usize];
+    assert_eq!((tc.replaceable_id, mat.layers[0].filter_mode, mat.layers[0].shading, mat.layers[1].filter_mode), (1, 0, 1, 2));
+    assert_eq!(m.geosets()[0].material_id, 1);
+    assert!(apply(&mut m, &Op::AddTeamColor { geoset: 0, vertices: None }).is_err());
+    // Of some triangles: split off first.
+    let mut m = quad();
+    let said = apply(&mut m, &Op::AddTeamColor { geoset: 0, vertices: Some(Vertices::Indices(vec![4, 3, 5])) }).unwrap();
+    assert!(said.contains("geoset 1"), "{said}");
+    assert_eq!((m.geosets()[0].material_id, m.geosets()[1].material_id), (0, 1));
+    assert!(apply(&mut plain(1100), &Op::AddTeamColor { geoset: 0, vertices: None }).is_err());
+}
+
+#[test]
+fn normals_flipped_and_made_again() {
+    let mut m = quad();
+    apply(&mut m, &Op::FlipNormals { geoset: Some(0), faces: true }).unwrap();
+    assert_eq!((m.geosets()[0].normals[0], &m.geosets()[0].faces[..3]), ([-0.0, -0.0, -1.0], &[0u16, 2, 1][..]));
+    let mut m = quad();
+    // Not shared across the seam (90 degrees over 45): up, and along x.
+    apply(&mut m, &Op::RecalculateNormals { geoset: None, angle: 45.0 }).unwrap();
+    let n = &m.geosets()[0].normals;
+    assert_eq!((n[0], n[2]), ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]));
+    assert!((n[4][0].abs() - 1.0).abs() < 1e-6 && n[4][2].abs() < 1e-6, "{:?}", n[4]);
+    // Shared (under 100 degrees): between them.
+    apply(&mut m, &Op::RecalculateNormals { geoset: Some(0), angle: 100.0 }).unwrap();
+    let n = &m.geosets()[0].normals;
+    assert!(n[0][2] > 0.1 && n[0][0].abs() > 0.1 && n[0] == n[4], "{:?} {:?}", n[0], n[4]);
 }

@@ -49,6 +49,20 @@
 //!   sequence's), moved to frames after the model's last (or `start`),
 //!   with keys at its start and end where it had none (the value there),
 //!   so another animation's keys don't run into it;
+//! - `SplitGeoset`: the triangles of picked vertices (all three) taken
+//!   out into a geoset of their own (`SplitGeosetAction`): their vertices
+//!   copied, the others' left; its geoset animation copied too;
+//! - `AddTeamColor`: team colour under a geoset's triangles (all, or
+//!   those of picked vertices, split off first: `TeamColorAddAction`): a
+//!   material of its own, its first layer team colour (replaceable id 1,
+//!   unshaded, two-sided when the old first layer was), the old first
+//!   layer blended over it when it was opaque;
+//! - `FlipNormals`, `RecalculateNormals`: a geoset's (or every one's)
+//!   normals turned round, its triangles too if asked (`FlipNormalsAction`,
+//!   `FlipFacesAction`); or made again from its triangles, each vertex's
+//!   the sum of its triangles' (by area), shared across a seam (vertices
+//!   at the same place) by triangles that turn less than `angle` degrees
+//!   from it (`RecalculateNormalsAction2`);
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -89,8 +103,46 @@ pub enum Op {
     /// not given; a classic model's matrix groups have no weights).
     Rig { geoset: usize, vertices: Vertices, bones: Vec<(String, Option<f32>)> },
     ImportGeoset { from: Box<Model>, geoset: usize, bones: BoneMatch },
+    SplitGeoset { geoset: usize, vertices: Vertices },
+    /// `vertices`: `None` for the whole geoset.
+    AddTeamColor { geoset: usize, vertices: Option<Vertices> },
+    /// `geoset`: `None` for every one; `faces`: the triangles' winding too.
+    FlipNormals { geoset: Option<usize>, faces: bool },
+    RecalculateNormals { geoset: Option<usize>, angle: f32 },
     /// `name`: the new animation's (default the imported one's).
     ImportSequence { from: Box<Model>, sequence: usize, name: Option<String>, start: Option<u32> },
+}
+
+/// A geoset's triangles, each its three vertices; an error when it has
+/// faces of other kinds (strips, fans ...).
+fn triangles(g: &crate::Geoset) -> Result<Vec<[usize; 3]>, String> {
+    if g.face_types.iter().any(|t| *t != 4) {
+        return Err("the geoset has faces other than triangles (strips, fans): not done".into());
+    }
+    Ok(g.faces.chunks_exact(3).map(|f| [f[0] as usize, f[1] as usize, f[2] as usize]).collect())
+}
+
+/// `g` with its triangles set to `tris` of its vertices `keep` (by their
+/// old index, in order), the others' data left out.
+fn subset(g: &crate::Geoset, keep: &[usize], tris: &[[usize; 3]], version: u32) -> crate::Geoset {
+    let new_of: std::collections::HashMap<usize, u16> = keep.iter().enumerate().map(|(n, o)| (*o, n as u16)).collect();
+    let mut out = g.clone();
+    out.vertices = keep.iter().map(|i| g.vertices[*i]).collect();
+    out.normals = keep.iter().map(|i| g.normals.get(*i).copied().unwrap_or([0.0, 0.0, 1.0])).collect();
+    out.vertex_groups = keep.iter().map(|i| g.vertex_groups.get(*i).copied().unwrap_or(0)).collect();
+    out.uv_sets = g.uv_sets.iter().map(|set| keep.iter().map(|i| set.get(*i).copied().unwrap_or([0.0; 2])).collect()).collect();
+    out.tangents = g.tangents.as_ref().map(|t| keep.iter().map(|i| t.get(*i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0])).collect());
+    out.skin = g.skin.as_ref().map(|b| {
+        let w = if version >= 1400 { 16 } else { 8 };
+        keep.iter().flat_map(|i| b.get(i * w..i * w + w).map(|x| x.to_vec()).unwrap_or(vec![0; w])).collect()
+    });
+    out.faces = tris.iter().flat_map(|t| t.map(|v| new_of[&v])).collect();
+    out.face_types = vec![4];
+    out.face_groups = vec![out.faces.len() as u32];
+    if let Some(e) = bounds(out.vertices.iter().copied()) {
+        out.extent = e;
+    }
+    out
 }
 
 /// A layer's texture ids in its `rest` (1100 on: each slot's), by byte
@@ -433,6 +485,43 @@ fn each_extent(model: &mut Model, mut f: impl FnMut(&mut Extent)) {
             _ => {}
         }
     }
+}
+
+/// The triangles of `which` vertices (all three) of geoset `index` out
+/// into a geoset of their own, after the others: its index and how many.
+fn split(m: &mut Model, index: usize, which: &Vertices) -> Result<(usize, usize), String> {
+    let version = m.version();
+    let ids = node_ids(m);
+    let n = m.geosets().len();
+    let g = m.geosets().get(index).ok_or(format!("no geoset {index}: there are {n}"))?.clone();
+    let picked = pick(&g, which, &ids)?;
+    let tris = triangles(&g)?;
+    let (moved, kept): (Vec<[usize; 3]>, Vec<[usize; 3]>) = tris.iter().partition(|t| t.iter().all(|v| picked.binary_search(v).is_ok()));
+    if moved.is_empty() {
+        return Err("no triangle has all three of its vertices picked".into());
+    }
+    if kept.is_empty() {
+        return Err("every triangle is picked: nothing would be left".into());
+    }
+    let used = |tris: &[[usize; 3]]| {
+        let mut v: Vec<usize> = tris.iter().flatten().copied().collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let new = subset(&g, &used(&moved), &moved, version);
+    let old = subset(&g, &used(&kept), &kept, version);
+    let geosets = items_mut!(m, Geosets).expect("there");
+    geosets[index] = old;
+    geosets.push(new);
+    let new_index = geosets.len() - 1;
+    // Its visibility, as the geoset's.
+    if let Some(anims) = items_mut!(m, GeosetAnimations) {
+        if let Some(a) = anims.iter().find(|a| a.geoset_id == index as u32).cloned() {
+            anims.push(crate::GeosetAnimation { geoset_id: new_index as u32, ..a });
+        }
+    }
+    Ok((new_index, moved.len()))
 }
 
 /// Does `op` on `model`: what it did, or why it can't (the model as it
@@ -1110,6 +1199,135 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
                 "animation {shown:?} imported at {begin}-{end}: {keys} keys of {nodes} nodes{}; geosets' visibility not imported",
                 if missing.is_empty() { String::new() } else { format!("; nodes this model hasn't, their keys left out: {}", missing.join(", ")) }
             ))
+        }
+        Op::SplitGeoset { geoset, vertices } => {
+            let (index, moved) = split(m, *geoset, vertices)?;
+            Ok(format!("geoset {geoset}: {moved} triangle(s) split off into geoset {index}"))
+        }
+        Op::AddTeamColor { geoset, vertices } => {
+            let version = m.version();
+            if version >= 1100 {
+                return Err("an HD material's team colour is its layer's team colour slot (4): not done".into());
+            }
+            let n = m.geosets().len();
+            let g = m.geosets().get(*geoset).ok_or(format!("no geoset {geoset}: there are {n}"))?;
+            // Those triangles in a geoset of their own (the whole one when all).
+            let target = match vertices {
+                Some(v) => {
+                    let ids = node_ids(m);
+                    let picked = pick(g, v, &ids)?;
+                    let tris = triangles(g)?;
+                    let inside = tris.iter().filter(|t| t.iter().all(|x| picked.binary_search(x).is_ok())).count();
+                    if inside == tris.len() { *geoset } else { split(m, *geoset, v)?.0 }
+                }
+                None => *geoset,
+            };
+            let g = &m.geosets()[target];
+            let mut mat = m.materials().get(g.material_id as usize).ok_or(format!("the geoset's material {} isn't there", g.material_id))?.clone();
+            let first = mat.layers.first().cloned().ok_or("the geoset's material has no layers")?;
+            if m.textures().get(first.texture_id as usize).is_some_and(|t| t.replaceable_id == 1) {
+                return Err("the geoset's material has team colour already".into());
+            }
+            let mut added = 0;
+            let tc = texture_in(m, &crate::Texture { replaceable_id: 1, path: Fixed::new("", 260), flags: 0 }, &mut added);
+            let mut layer = first.clone();
+            (layer.filter_mode, layer.texture_id, layer.texture_animation_id, layer.coord_id, layer.alpha) = (0, tc, u32::MAX, 0, 1.0);
+            layer.shading = 1 | (first.shading & 16);
+            if version == 800 {
+                layer.rest.clear();
+            }
+            if mat.layers[0].filter_mode == 0 {
+                mat.layers[0].filter_mode = 2;
+            }
+            mat.layers.insert(0, layer);
+            let mats = items_mut!(m, Materials).expect("there");
+            mats.push(mat);
+            let material = mats.len() - 1;
+            items_mut!(m, Geosets).expect("there")[target].material_id = material as u32;
+            Ok(format!("geoset {target}: team colour under it (material {material}{})", if target != *geoset { format!("; split off geoset {geoset}") } else { String::new() }))
+        }
+        Op::FlipNormals { geoset, faces } => {
+            let n = m.geosets().len();
+            if let Some(g) = geoset.filter(|g| *g >= n) {
+                return Err(format!("no geoset {g}: there are {n}"));
+            }
+            let mut count = 0;
+            for (i, g) in items_mut!(m, Geosets).into_iter().flatten().enumerate() {
+                if geoset.is_some_and(|x| x != i) {
+                    continue;
+                }
+                if *faces {
+                    triangles(g)?;
+                    for f in g.faces.chunks_exact_mut(3) {
+                        f.swap(1, 2);
+                    }
+                }
+                for v in &mut g.normals {
+                    *v = v.map(|c| -c);
+                }
+                count += g.normals.len();
+            }
+            Ok(format!("{count} normals turned round{}", if *faces { ", the triangles too" } else { "" }))
+        }
+        Op::RecalculateNormals { geoset, angle } => {
+            let n = m.geosets().len();
+            if let Some(g) = geoset.filter(|g| *g >= n) {
+                return Err(format!("no geoset {g}: there are {n}"));
+            }
+            if !(0.0..=180.0).contains(angle) {
+                return Err(format!("the angle {angle}: 0 to 180 degrees"));
+            }
+            let cos = angle.to_radians().cos();
+            let mut count = 0;
+            for (i, g) in items_mut!(m, Geosets).into_iter().flatten().enumerate() {
+                if geoset.is_some_and(|x| x != i) {
+                    continue;
+                }
+                let tris = triangles(g)?;
+                let face: Vec<[f32; 3]> = tris.iter().map(|t| {
+                    let [a, b, c] = t.map(|v| g.vertices[v]);
+                    let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+                    [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+                }).collect();
+                let unit = |v: [f32; 3]| {
+                    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                    if l > 0.0 { v.map(|c| c / l) } else { v }
+                };
+                // Each vertex's triangles; the vertices at each place.
+                let mut of: Vec<Vec<usize>> = vec![Vec::new(); g.vertices.len()];
+                for (f, t) in tris.iter().enumerate() {
+                    for v in t {
+                        of[*v].push(f);
+                    }
+                }
+                let key = |p: [f32; 3]| p.map(|c| (c * 1000.0).round() as i64);
+                let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+                for (v, p) in g.vertices.iter().enumerate() {
+                    at.entry(key(*p)).or_default().push(v);
+                }
+                let mut normals = Vec::with_capacity(g.vertices.len());
+                for v in 0..g.vertices.len() {
+                    let own = unit(of[v].iter().fold([0.0; 3], |s, f| [s[0] + face[*f][0], s[1] + face[*f][1], s[2] + face[*f][2]]));
+                    let mut sum = [0.0f32; 3];
+                    let mut seen = std::collections::HashSet::new();
+                    for other in &at[&key(g.vertices[v])] {
+                        for f in &of[*other] {
+                            if !seen.insert(*f) {
+                                continue;
+                            }
+                            let u = unit(face[*f]);
+                            if *other == v || u[0] * own[0] + u[1] * own[1] + u[2] * own[2] >= cos - 1e-6 {
+                                sum = [sum[0] + face[*f][0], sum[1] + face[*f][1], sum[2] + face[*f][2]];
+                            }
+                        }
+                    }
+                    let n = unit(sum);
+                    normals.push(if n == [0.0; 3] { g.normals.get(v).copied().unwrap_or([0.0, 0.0, 1.0]) } else { n });
+                }
+                count += normals.len();
+                g.normals = normals;
+            }
+            Ok(format!("{count} normals made again from the triangles (shared across seams under {angle} degrees){}", if m.version() >= 1100 { "; the tangents left as they were" } else { "" }))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

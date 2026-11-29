@@ -89,6 +89,21 @@ about it; a rotation's normalized), the keys this model had there
 replaced; a global sequence's tracks left as they are; the nodes this
 model hasn't named. Neither takes geoset animations (visibility).
 
+The geometry: `SplitGeoset` (the triangles all of whose vertices are
+picked into a geoset of their own: their vertices, normals, texture
+coordinates, groups, tangents and skin copied, both geosets' unused
+vertices left out and their extents made again, its geoset animation
+copied); `AddTeamColor` (Retera's way: a material of its own whose first
+layer is team colour, replaceable id 1, unshaded, two-sided as the old
+first layer, which is blended over it when it was opaque; under some
+triangles, split off first; not for HD materials, whose team colour is
+a slot); `FlipNormals` (and the triangles' winding when asked);
+`RecalculateNormals` (each vertex's normal its triangles' summed by
+area; at a seam, vertices at the same place to a thousandth, the other
+side's triangles counted when they turn less than the angle from it;
+checked on the game's Footman: within 0.85 to 0.99 of Blizzard's on
+average). Triangles only (a geoset of strips or fans is refused).
+
 `mdl::semantic_tokens`: MDL's highlighting, line by line: a line's first
 word a section or key block when the line opens one (`Geoset {`,
 `Translation 2 {`), else a field (`FilterMode Blend,`), or a flag when
