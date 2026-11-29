@@ -384,3 +384,19 @@ fn particle_emitters_added_and_set() {
     let text = crate::mdl::to_mdl(&m).unwrap();
     assert!(text.contains("ParticleEmitter2 \"Smoke2\""), "{text}");
 }
+
+#[test]
+fn ribbons_added_and_set() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddRibbon { name: "Trail".into(), parent: Some("Root".into()), pivot: [0.0, 0.0, 30.0], like: None }).unwrap();
+    let r = &m.ribbons()[0];
+    assert_eq!((r.node.object_id, r.node.parent_id, r.node.flags, m.pivots()[1]), (1, 0, 0x4000, [0.0, 0.0, 30.0]));
+    apply(&mut m, &Op::SetRibbon { name: "Trail".into(), set: RibbonFields { color: Some([1.0, 0.0, 0.0]), height_above: Some(50.0), emission_rate: Some(60), ..Default::default() } }).unwrap();
+    let r = &m.ribbons()[0];
+    assert_eq!((r.color, r.height_above, r.emission_rate), ([1.0, 0.0, 0.0], 50.0, 60));
+    apply(&mut m, &Op::AddRibbon { name: "Trail2".into(), parent: None, pivot: [0.0; 3], like: Some("Trail".into()) }).unwrap();
+    assert_eq!((m.ribbons()[1].color, m.ribbons()[1].node.object_id), ([1.0, 0.0, 0.0], 2));
+    assert!(apply(&mut m, &Op::SetRibbon { name: "Trail".into(), set: RibbonFields { material: Some(7), ..Default::default() } }).is_err());
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+    assert!(crate::mdl::to_mdl(&m).unwrap().contains("RibbonEmitter \"Trail2\""));
+}

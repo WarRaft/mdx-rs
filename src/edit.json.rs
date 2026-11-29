@@ -198,6 +198,23 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
         "set_geoset_alpha" => Op::SetGeosetAlpha { geoset: need(o, "geoset")?, frame: number(o, "frame")?.map(|f| f.round() as i32), alpha: number(o, "alpha")?.ok_or("`alpha` is needed (0 hidden, 1 shown)")? as f32 },
         "delete_geoset_alpha_key" => Op::DeleteGeosetAlphaKey { geoset: need(o, "geoset")?, frame: number(o, "frame")?.ok_or("`frame` is needed")?.round() as i32 },
         "set_emitter" => Op::SetEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, set: Box::new(emitter_fields(o)?) },
+        "set_ribbon" => Op::SetRibbon {
+            name: string(o, "name")?.ok_or("`name` is needed")?,
+            set: crate::edit::RibbonFields {
+                height_above: number(o, "height_above")?.map(|n| n as f32),
+                height_below: number(o, "height_below")?.map(|n| n as f32),
+                alpha: number(o, "alpha")?.map(|n| n as f32),
+                color: fixed_numbers::<3>(o, "color")?,
+                life_span: number(o, "life_span")?.map(|n| n as f32),
+                texture_slot: index(o, "texture_slot")?,
+                emission_rate: index(o, "emission_rate")?,
+                rows: index(o, "rows")?,
+                columns: index(o, "columns")?,
+                material: index(o, "material")?,
+                gravity: number(o, "gravity")?.map(|n| n as f32),
+            },
+        },
+        "add_ribbon" => Op::AddRibbon { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_emitter" => Op::AddEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "set_sequence" => Op::SetSequence { index: need(o, "index")?, name: string(o, "name")?, start: index(o, "start")?, end: index(o, "end")?, move_speed: f32_of("move_speed")?, rarity: f32_of("rarity")?, looping: flag(o, "looping")? },
         "delete_sequence" => Op::DeleteSequence { index: need(o, "index")? },
@@ -257,7 +274,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon")),
     })
 }
 

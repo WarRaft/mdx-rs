@@ -99,6 +99,12 @@
 //!   keys stand: said). A new one under a node, at a point: as another, or
 //!   Retera's new emitter's (a white blended puff); its id the next.
 //!   (Deleted: not, a node's id the chunks kept as bytes may name.)
+//! - `SetRibbon`, `AddRibbon`: a ribbon emitter's (`RIBB`, Retera's): its
+//!   heights above and below, alpha, colour (red, green, blue), life span,
+//!   texture cell, segments a second, cells (rows, columns), material,
+//!   gravity; a value a track animates keeps its keys (said). A new one
+//!   under a node at a point: as another, or a white ribbon of the first
+//!   material.
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -130,6 +136,8 @@ pub enum Op {
     DeleteLayer { material: usize, layer: usize },
     SetGeosetMaterial { geoset: usize, material: usize },
     SetEmitter { name: String, set: Box<EmitterFields> },
+    SetRibbon { name: String, set: RibbonFields },
+    AddRibbon { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     AddEmitter { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     /// `frame`: a key there; none: the alpha all through.
     SetGeosetAlpha { geoset: usize, frame: Option<i32>, alpha: f32 },
@@ -473,6 +481,22 @@ pub struct EmitterFields {
     pub line_emitter: Option<bool>,
     pub model_space: Option<bool>,
     pub xy_quad: Option<bool>,
+}
+
+/// A ribbon emitter's fields to set; each `None` left as it is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RibbonFields {
+    pub height_above: Option<f32>,
+    pub height_below: Option<f32>,
+    pub alpha: Option<f32>,
+    pub color: Option<[f32; 3]>,
+    pub life_span: Option<f32>,
+    pub texture_slot: Option<u32>,
+    pub emission_rate: Option<u32>,
+    pub rows: Option<u32>,
+    pub columns: Option<u32>,
+    pub material: Option<u32>,
+    pub gravity: Option<f32>,
 }
 
 /// A particle emitter's filter modes, by name.
@@ -1834,6 +1858,103 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             items_mut!(m, Emitters2).expect("made").push(e);
             Ok(format!("particle emitter {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
+        }
+        Op::SetRibbon { name, set: f } => {
+            let materials = m.materials().len() as u32;
+            if let Some(x) = f.material.filter(|x| *x >= materials) {
+                return Err(format!("no material {x}: there are {materials}"));
+            }
+            if f.rows == Some(0) || f.columns == Some(0) {
+                return Err("rows and columns: 1 at least".into());
+            }
+            let rs = items_mut!(m, Ribbons).ok_or("the model has no ribbon emitters")?;
+            let r = rs.iter_mut().find(|r| r.node.name.text() == *name).ok_or(format!("no ribbon emitter named {name:?}"))?;
+            let mut keyed = Vec::new();
+            macro_rules! put {
+                ($field:ident, $tag:expr) => {
+                    if let Some(v) = f.$field {
+                        r.$field = v;
+                        let tag: &[u8; 4] = $tag;
+                        if r.tracks.iter().any(|(t, _)| t == tag) {
+                            keyed.push(stringify!($field));
+                        }
+                    }
+                };
+                ($field:ident) => {
+                    if let Some(v) = f.$field {
+                        r.$field = v;
+                    }
+                };
+            }
+            put!(height_above, b"KRHA");
+            put!(height_below, b"KRHB");
+            put!(alpha, b"KRAL");
+            put!(color, b"KRCO");
+            put!(texture_slot, b"KRTX");
+            put!(life_span);
+            put!(emission_rate);
+            put!(rows);
+            put!(columns);
+            put!(gravity);
+            if let Some(x) = f.material {
+                r.material_id = x;
+            }
+            let said = if keyed.is_empty() { String::new() } else { format!(" (a track keys {}: its keys stand)", keyed.join(", ")) };
+            Ok(format!("ribbon emitter {name:?} set{said}"))
+        }
+        Op::AddRibbon { name, parent, pivot, like } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let ids = node_ids(m);
+            if ids.iter().any(|n| n.0 == *name) {
+                return Err(format!("a node is named {name:?} already"));
+            }
+            let parent_id = match parent {
+                Some(p) => ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1,
+                None => u32::MAX,
+            };
+            let mut r = match like {
+                Some(l) => m.ribbons().iter().find(|r| r.node.name.text() == *l).cloned().ok_or(format!("no ribbon emitter named {l:?}"))?,
+                None => {
+                    if m.materials().is_empty() {
+                        return Err("the model has no materials: add one first (add_material)".into());
+                    }
+                    crate::Ribbon {
+                        node: Node { name: Fixed::new("", 80), object_id: 0, parent_id: u32::MAX, flags: 0x4000, tracks: Vec::new() },
+                        height_above: 20.0,
+                        height_below: 20.0,
+                        alpha: 1.0,
+                        color: [1.0; 3],
+                        life_span: 0.5,
+                        texture_slot: 0,
+                        emission_rate: 30,
+                        rows: 1,
+                        columns: 1,
+                        material_id: 0,
+                        gravity: 0.0,
+                        tracks: Vec::new(),
+                    }
+                }
+            };
+            let pivots = m.pivots().len() as u32;
+            let id = ids.iter().map(|n| n.1 + 1).max().unwrap_or(0).max(pivots);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Pivots(_))) {
+                let at = place_of(m, b"PIVT");
+                m.chunks.insert(at, Chunk::Pivots(Vec::new()));
+            }
+            let p = items_mut!(m, Pivots).expect("made");
+            p.resize(id as usize, [0.0; 3]);
+            p.push(*pivot);
+            r.node.name = Fixed::new(name, 80);
+            r.node.object_id = id;
+            r.node.parent_id = parent_id;
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Ribbons(_))) {
+                let at = place_of(m, b"RIBB");
+                m.chunks.insert(at, Chunk::Ribbons(Vec::new()));
+            }
+            items_mut!(m, Ribbons).expect("made").push(r);
+            Ok(format!("ribbon emitter {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

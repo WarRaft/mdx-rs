@@ -156,6 +156,9 @@ Particle emitters (`PRE2`): `SetEmitter` (every static field, its
 segments' colours as red, green, blue; a field a track animates keeps
 its keys, said), `AddEmitter` (under a node at a point, as another or a
 new white puff; its id the next).
+Ribbon emitters (`RIBB`): `SetRibbon` (heights, alpha, colour, life,
+texture cell, segments a second, cells, material, gravity; keyed ones
+said), `AddRibbon` (as another, or a white one of the first material).
 
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
