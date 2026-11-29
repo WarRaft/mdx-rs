@@ -134,6 +134,13 @@
 //!   another (every key of its frames copied to the new ones:
 //!   `Model::copy_frames`), after the last unless placed; each geoset its
 //!   extent for it.
+//! - `DeleteNode`: a node taken out by name (a bone, helper, light,
+//!   particle emitter, ribbon, attachment point, event, collision shape:
+//!   Retera's), every node after it one less everywhere (its parents,
+//!   pivots, the geosets' matrices and skin, the chunks kept as bytes:
+//!   `Model::renumber_nodes`); what was under it under its parent. A bone
+//!   vertices are bound to: only with `rebind`, they then its parent's (a
+//!   bone).
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -189,6 +196,7 @@ pub enum Op {
     DeleteGeosetAlphaKey { geoset: usize, frame: i32 },
     SetSequence { index: usize, name: Option<String>, start: Option<u32>, end: Option<u32>, move_speed: Option<f32>, rarity: Option<f32>, looping: Option<bool> },
     DeleteSequence { index: usize },
+    DeleteNode { name: String, rebind: bool },
     /// `copy_of`: an animation's index; `length` without one (1000).
     AddSequence { name: String, start: Option<u32>, length: Option<u32>, copy_of: Option<usize>, looping: Option<bool>, move_speed: Option<f32>, rarity: Option<f32> },
     RenameNode { name: String, to: String },
@@ -1004,6 +1012,53 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             let from = source.map(|s| format!(", a copy of {:?}: {keys} keys", s.name.text())).unwrap_or_default();
             Ok(format!("animation {index} {name:?} added at {begin}-{end}{from}"))
+        }
+        Op::DeleteNode { name, rebind } => {
+            // Every node, its id and parent: the typed ones and those kept as bytes.
+            let mut all: Vec<(String, u32, u32, &'static str)> = Vec::new();
+            m.bones().iter().for_each(|b| all.push((b.node.name.text(), b.node.object_id, b.node.parent_id, "bone")));
+            m.helpers().iter().for_each(|n| all.push((n.name.text(), n.object_id, n.parent_id, "helper")));
+            m.lights().iter().for_each(|l| all.push((l.node.name.text(), l.node.object_id, l.node.parent_id, "light")));
+            m.emitters2().iter().for_each(|e| all.push((e.node.name.text(), e.node.object_id, e.node.parent_id, "particle emitter")));
+            m.ribbons().iter().for_each(|r| all.push((r.node.name.text(), r.node.object_id, r.node.parent_id, "ribbon")));
+            for e in m.extras() {
+                let kind = match e.kind {
+                    crate::ExtraKind::Attachment { .. } => "attachment point",
+                    crate::ExtraKind::Event { .. } => "event",
+                    crate::ExtraKind::Collision { .. } => "collision shape",
+                };
+                all.push((e.node.name.text(), e.node.object_id, e.node.parent_id, kind));
+            }
+            let (_, id, parent, kind) = all.iter().find(|n| n.0 == *name).cloned().ok_or(format!("no node named {name:?}"))?;
+            let version = m.version();
+            let bound: usize = m
+                .geosets()
+                .iter()
+                .map(|g| {
+                    let in_groups = g.matrix_indices.contains(&id);
+                    let in_skin = g.skin_of(version).is_some_and(|s| s.iter().any(|e| (0..4).any(|k| e[4 + k] > 0 && e[k] as u32 == id)));
+                    (in_groups || in_skin) as usize
+                })
+                .sum();
+            if bound > 0 {
+                if !rebind {
+                    return Err(format!("{name:?}: {bound} geoset(s)' vertices are bound to it: rig them to another bone first, or say rebind (to its parent)"));
+                }
+                if !m.bones().iter().any(|b| b.node.object_id == parent) {
+                    return Err(format!("{name:?}: vertices are bound to it and its parent isn't a bone to take them"));
+                }
+            }
+            let children = all.iter().filter(|n| n.2 == id).count();
+            m.renumber_nodes(id, parent);
+            let heir = all.iter().find(|n| n.1 == parent).map(|n| format!("{:?}", n.0)).unwrap_or_else(|| "the top".into());
+            let mut said = format!("{kind} {name:?} (object id {id}) deleted; the nodes after it renumbered");
+            if children > 0 {
+                said += &format!("; {children} under it now under {heir}");
+            }
+            if bound > 0 {
+                said += &format!("; its vertices bound to {heir}");
+            }
+            Ok(said)
         }
         Op::DeleteSequence { index } => {
             let seqs = items_mut!(m, Sequences).ok_or("the model has no animations")?;

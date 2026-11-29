@@ -267,6 +267,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
         }
         "delete_camera" => Op::DeleteCamera { name: string(o, "name")?.ok_or("`name` is needed")? },
+        "delete_node" => Op::DeleteNode { name: string(o, "name")?.ok_or("`name` is needed")?, rebind: flag(o, "rebind")?.unwrap_or(false) },
         "add_sequence" => Op::AddSequence {
             name: string(o, "name")?.ok_or("`name` is needed")?,
             start: index(o, "start")?,
@@ -359,7 +360,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment, set_camera, add_camera, delete_camera, add_sequence")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment, set_camera, add_camera, delete_camera, add_sequence, delete_node")),
     })
 }
 

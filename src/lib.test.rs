@@ -267,3 +267,34 @@ fn attachments_events_collisions_and_cameras_read() {
     let c = &m.cameras()[0];
     assert_eq!((c.name.as_str(), c.position, c.target), ("Portrait", [100.0, 0.0, 80.0], [0.0, 0.0, 60.0]));
 }
+
+#[test]
+#[ignore]
+fn the_games_node_chunks_read_as_items() {
+    fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(p).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mdx")) { out.push(p) }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new("/Volumes/TrascendSSD/Work/War3.mpq/extract"), &mut files);
+    let (mut chunks, mut bad) = (0, Vec::new());
+    for f in files {
+        let Ok(mut m) = crate::parse(&std::fs::read(&f).unwrap()) else { continue };
+        for c in &m.chunks {
+            if let Chunk::Other { tag, data } = c && matches!(tag, b"ATCH" | b"PREM" | b"CORN" | b"EVTS" | b"CLID") {
+                chunks += 1;
+                if node_items(tag, data).is_none() {
+                    bad.push(format!("{} {}", f.display(), String::from_utf8_lossy(tag)));
+                }
+            }
+        }
+        // Nothing gone: nothing changed.
+        let before = m.to_bytes().unwrap();
+        m.renumber_nodes(1_000_000, u32::MAX);
+        assert_eq!(m.to_bytes().unwrap(), before, "{}", f.display());
+    }
+    eprintln!("{chunks} chunks of nodes kept as bytes; unread: {bad:?}");
+    assert!(bad.is_empty());
+}

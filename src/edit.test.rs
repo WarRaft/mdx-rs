@@ -507,3 +507,72 @@ fn sequences_added_empty_and_copied() {
     assert_eq!(m.geosets()[0].sequence_extents.len(), m.sequences().len());
     assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
 }
+
+#[test]
+fn nodes_deleted_and_the_rest_renumbered() {
+    let mut m = quad();
+    // Root 0 (the vertices'), then Arm 1 under it, Hand 2 under Arm, a light 3 under Arm, a point 4 under Hand.
+    apply(&mut m, &Op::AddBone { name: "Arm".into(), parent: Some("Root".into()), pivot: [1.0, 0.0, 0.0] }).unwrap();
+    apply(&mut m, &Op::AddBone { name: "Hand".into(), parent: Some("Arm".into()), pivot: [2.0, 0.0, 0.0] }).unwrap();
+    apply(&mut m, &Op::AddLight { name: "Glow".into(), parent: Some("Arm".into()), pivot: [3.0, 0.0, 0.0], like: None }).unwrap();
+    apply(&mut m, &Op::AddAttachment { name: "Hand Ref".into(), parent: Some("Hand".into()), pivot: [4.0, 0.0, 0.0], path: String::new() }).unwrap();
+    apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::Indices(vec![0, 1]), bones: vec![("Hand".into(), None)] }).unwrap();
+    // Hand has vertices: not without rebind.
+    assert!(apply(&mut m, &Op::DeleteNode { name: "Hand".into(), rebind: false }).is_err());
+    let said = apply(&mut m, &Op::DeleteNode { name: "Arm".into(), rebind: false }).unwrap();
+    // Hand and Glow now under Root; every id after 1 one less.
+    let hand = m.bones().iter().find(|b| b.node.name.text() == "Hand").unwrap().node.clone();
+    assert_eq!((hand.object_id, hand.parent_id), (1, 0), "{said}");
+    assert_eq!((m.lights()[0].node.object_id, m.lights()[0].node.parent_id), (2, 0));
+    let a = &m.attachments()[0];
+    assert_eq!((a.node.object_id, a.node.parent_id), (3, 1));
+    assert_eq!(m.pivots(), [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
+    assert!(m.geosets()[0].matrix_indices.contains(&1));
+    // Hand's vertices to Root.
+    apply(&mut m, &Op::DeleteNode { name: "Hand".into(), rebind: true }).unwrap();
+    assert!(m.geosets()[0].matrix_indices.iter().all(|i| *i == 0), "{:?}", m.geosets()[0].matrix_indices);
+    assert_eq!((m.attachments()[0].node.object_id, m.attachments()[0].node.parent_id), (2, 0));
+    apply(&mut m, &Op::DeleteNode { name: "Hand Ref".into(), rebind: false }).unwrap();
+    assert!(m.attachments().is_empty() && m.pivots().len() == 2);
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}
+
+#[test]
+#[ignore]
+fn the_games_models_with_a_node_deleted() {
+    fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(p).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mdx")) { out.push(p) }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new("/Volumes/TrascendSSD/Work/War3.mpq/extract"), &mut files);
+    let (mut done, mut refused) = (0, 0);
+    for f in files {
+        let Ok(mut m) = crate::parse(&std::fs::read(&f).unwrap()) else { continue };
+        let ids = |m: &Model| {
+            let mut v: Vec<u32> = node_ids(m).iter().map(|n| n.1).chain(m.extras().iter().map(|e| e.node.object_id)).collect();
+            v.sort_unstable();
+            v
+        };
+        let before = ids(&m);
+        if before.len() < 3 || before != (0..before.len() as u32).collect::<Vec<_>>() {
+            continue;
+        }
+        // The middle one.
+        let name = node_ids(&m).iter().chain(std::iter::empty()).map(|n| (n.0.clone(), n.1)).chain(m.extras().iter().map(|e| (e.node.name.text(), e.node.object_id))).find(|n| n.1 == before.len() as u32 / 2).unwrap().0;
+        match apply(&mut m, &Op::DeleteNode { name: name.clone(), rebind: true }) {
+            Ok(_) => {
+                done += 1;
+                assert_eq!(ids(&m), (0..before.len() as u32 - 1).collect::<Vec<_>>(), "{} {name}", f.display());
+                assert_eq!(m.pivots().len(), before.len() - 1, "{}", f.display());
+                let back = crate::parse(&m.to_bytes().unwrap()).unwrap();
+                assert_eq!(back, m, "{}", f.display());
+                crate::mdl::to_mdl(&m).unwrap();
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    eprintln!("{done} models with a node deleted, {refused} refused");
+}

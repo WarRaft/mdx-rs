@@ -514,6 +514,44 @@ fn write_node(n: &Node, w: &mut Writer) {
     sized(w, nw);
 }
 
+/// The items of a chunk kept as bytes that are nodes (`ATCH`, `PREM`,
+/// `CORN` each after its size; `EVTS`, `CLID` a node and what follows):
+/// each item's start, end and its node's start; `None` for another chunk,
+/// or when they don't read so.
+fn node_items(tag: &[u8; 4], data: &[u8]) -> Option<Vec<(usize, usize, usize)>> {
+    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let start = at;
+        match tag {
+            b"ATCH" | b"PREM" | b"CORN" => {
+                let size = u32_at(at)? as usize;
+                if size < 4 + 92 {
+                    return None;
+                }
+                out.push((start, start + size, start + 4));
+                at += size;
+            }
+            b"EVTS" | b"CLID" => {
+                let node = u32_at(at)? as usize;
+                at += node;
+                if tag == b"EVTS" {
+                    if data.get(at..at + 4) == Some(b"KEVT") {
+                        at += 12 + u32_at(at + 4)? as usize * 4;
+                    }
+                } else {
+                    let shape = u32_at(at)?;
+                    at += 4 + if shape == 2 { 12 } else { 24 } + if shape == 2 || shape == 3 { 4 } else { 0 };
+                }
+                out.push((start, at, start));
+            }
+            _ => return None,
+        }
+    }
+    (at == data.len()).then_some(out)
+}
+
 /// The size of a value of the tracks kept as bytes, by tag.
 fn track_value_size(tag: &[u8]) -> Option<usize> {
     Some(match tag {
@@ -1346,6 +1384,134 @@ impl Model {
             self.set_camera_bytes(&cameras);
         }
         n
+    }
+
+    /// Node `gone` taken out and every node after it one less: its item
+    /// (of any chunk, the ones kept as bytes too) and pivot (and
+    /// Reforged's bind pose, `BPOS`) taken out; what named it as a parent,
+    /// or in a geoset's matrices or skin, names `heir` instead (`u32::MAX`:
+    /// none); a geoset's matrix group naming one twice, once. A chunk of
+    /// nodes left empty taken out.
+    pub fn renumber_nodes(&mut self, gone: u32, heir: u32) {
+        let heir = if heir != u32::MAX && heir > gone { heir - 1 } else { heir };
+        let fix = |id: u32| {
+            if id == u32::MAX {
+                id
+            } else if id == gone {
+                heir
+            } else if id > gone {
+                id - 1
+            } else {
+                id
+            }
+        };
+        let version = self.version();
+        fn node(n: &mut Node, fix: &dyn Fn(u32) -> u32) {
+            n.object_id = fix(n.object_id);
+            n.parent_id = fix(n.parent_id);
+        }
+        for c in &mut self.chunks {
+            match c {
+                Chunk::Bones(v) => {
+                    v.retain(|b| b.node.object_id != gone);
+                    v.iter_mut().for_each(|b| node(&mut b.node, &fix));
+                }
+                Chunk::Helpers(v) => {
+                    v.retain(|n| n.object_id != gone);
+                    v.iter_mut().for_each(|n| node(n, &fix));
+                }
+                Chunk::Lights(v) => {
+                    v.retain(|l| l.node.object_id != gone);
+                    v.iter_mut().for_each(|l| node(&mut l.node, &fix));
+                }
+                Chunk::Emitters2(v) => {
+                    v.retain(|e| e.node.object_id != gone);
+                    v.iter_mut().for_each(|e| node(&mut e.node, &fix));
+                }
+                Chunk::Ribbons(v) => {
+                    v.retain(|r| r.node.object_id != gone);
+                    v.iter_mut().for_each(|r| node(&mut r.node, &fix));
+                }
+                Chunk::Pivots(v) => {
+                    if (gone as usize) < v.len() {
+                        v.remove(gone as usize);
+                    }
+                }
+                Chunk::Geosets(v) => {
+                    for g in v {
+                        // A group that named it: its heir once there.
+                        let mut at = 0usize;
+                        let mut indices = Vec::new();
+                        for size in g.matrix_groups.iter_mut() {
+                            let old: Vec<u32> = g.matrix_indices.iter().skip(at).take(*size as usize).copied().collect();
+                            let mut group: Vec<u32> = Vec::new();
+                            let named = old.contains(&gone);
+                            for id in old {
+                                let id = fix(id);
+                                if !named || !group.contains(&id) {
+                                    group.push(id);
+                                }
+                            }
+                            at += *size as usize;
+                            *size = group.len() as u32;
+                            indices.extend(group);
+                        }
+                        indices.extend(g.matrix_indices.iter().skip(at).map(|id| fix(*id)));
+                        g.matrix_indices = indices;
+                        if let Some(b) = g.skin.as_mut() {
+                            let wide = version >= 1400;
+                            let n = b.len() / if wide { 2 } else { 1 } / 8;
+                            for v in 0..n {
+                                for k in 0..4 {
+                                    let i = v * 8 + k;
+                                    if wide {
+                                        let id = u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32;
+                                        b[i * 2..i * 2 + 2].copy_from_slice(&(fix(id).min(0xFFFF) as u16).to_le_bytes());
+                                    } else {
+                                        b[i] = fix(b[i] as u32).min(0xFF) as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Chunk::Other { tag, data } if tag == b"BPOS" => {
+                    let count = data.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
+                    if data.len() == 4 + count * 48 && (gone as usize) < count {
+                        let at = 4 + gone as usize * 48;
+                        data.drain(at..at + 48);
+                        data[..4].copy_from_slice(&(count as u32 - 1).to_le_bytes());
+                    }
+                }
+                Chunk::Other { tag, data } => {
+                    let Some(items) = node_items(tag, data) else { continue };
+                    let mut out = Vec::with_capacity(data.len());
+                    for (start, end, n) in items {
+                        let id = |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+                        if id(n + 84) == gone {
+                            continue;
+                        }
+                        let mut item = data[start..end].to_vec();
+                        let (o, p) = (n - start + 84, n - start + 88);
+                        let (oid, pid) = (fix(id(n + 84)), fix(id(n + 88)));
+                        item[o..o + 4].copy_from_slice(&oid.to_le_bytes());
+                        item[p..p + 4].copy_from_slice(&pid.to_le_bytes());
+                        out.extend(item);
+                    }
+                    *data = out;
+                }
+                _ => {}
+            }
+        }
+        self.chunks.retain(|c| match c {
+            Chunk::Bones(v) => !v.is_empty(),
+            Chunk::Helpers(v) => !v.is_empty(),
+            Chunk::Lights(v) => !v.is_empty(),
+            Chunk::Emitters2(v) => !v.is_empty(),
+            Chunk::Ribbons(v) => !v.is_empty(),
+            Chunk::Other { tag, data } => !(data.is_empty() && matches!(tag, b"ATCH" | b"PREM" | b"CORN" | b"EVTS" | b"CLID")),
+            _ => true,
+        });
     }
 
     getter!(sequences, Sequences, Sequence);

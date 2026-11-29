@@ -179,6 +179,13 @@ Cameras (`CAMS`, kept as bytes; `Model::camera_bytes` and
 position, target, field of view, near, far; its tracks kept),
 `AddCamera` (as another or anew), `DeleteCamera`.
 
+Nodes deleted: `DeleteNode` (any node by name, the chunks kept as bytes'
+too; `Model::renumber_nodes` makes every node after it one less in the
+parents, pivots, `BPOS`, the geosets' matrices and skin; what was under
+it under its parent; a bone vertices are bound to only with `rebind`,
+they then its parent's). Checked on the game's models: each one's middle
+node deleted, the ids one each still, read back as written.
+
 Animations: `AddSequence` (empty, or a copy of another: `Model::copy_frames`
 copies every key of its frames, of every track the model has, the
 chunks kept as bytes' too, and the events' frames; each geoset an extent
