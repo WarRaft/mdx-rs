@@ -1572,3 +1572,81 @@ pub use write::to_mdl;
 #[cfg(test)]
 #[path = "mdl.test.rs"]
 mod tests;
+
+/// Highlighting of a model's text, line by line as MDL is written: a
+/// section or a block of keys (a line's first word, the line ending in
+/// `{`: `Geoset {`, `Bone "Root" {`, `Translation 3 {`) a keyword, as
+/// `static` is; a field (a line's first word, its value after it:
+/// `FilterMode Blend,`, `Interval { 0, 1000 },`) a property; a word
+/// alone on its line (a flag: `Unshaded,`, `NonLooping,`; a track's
+/// interpolation: `Hermite,`) and a value's word (`Blend`) an enum
+/// member; numbers (a key's frame `100:` too), strings and `//`
+/// comments as they are.
+pub fn semantic_tokens(src: &str) -> Vec<parser_rs::semantic::SemanticToken> {
+    use parser_rs::semantic::{Modifiers, SemanticToken, SemanticType as T};
+    let mut out = Vec::new();
+    for (i, line) in parser_rs::lines::lines(src).enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        // Words, strings and comments of the line, by column (from 0).
+        let mut words: Vec<(usize, usize, T)> = Vec::new();
+        let mut c = 0;
+        while c < chars.len() {
+            let ch = chars[c];
+            if ch == '/' && chars.get(c + 1) == Some(&'/') {
+                words.push((c, chars.len(), T::Comment));
+                break;
+            } else if ch == '"' {
+                let start = c;
+                c += 1;
+                while c < chars.len() && chars[c] != '"' {
+                    c += 1;
+                }
+                c = (c + 1).min(chars.len());
+                words.push((start, c, T::String));
+            } else if ch.is_whitespace() || matches!(ch, ',' | '{' | '}' | ':') {
+                c += 1;
+            } else {
+                let start = c;
+                while c < chars.len() && !(chars[c].is_whitespace() || matches!(chars[c], ',' | '{' | '}' | ':' | '"')) && !(chars[c] == '/' && chars.get(c + 1) == Some(&'/')) {
+                    c += 1;
+                }
+                let word: String = chars[start..c].iter().collect();
+                let number = word.parse::<f64>().is_ok() || word.eq_ignore_ascii_case("nan") || word.eq_ignore_ascii_case("inf") || word.eq_ignore_ascii_case("-inf");
+                words.push((start, c, if number { T::Number } else { T::Variable }));
+            }
+        }
+        let code_end = words.iter().find(|w| w.2 == T::Comment).map_or(chars.len(), |w| w.0);
+        let opens = chars[..code_end].iter().rev().find(|c| !c.is_whitespace()) == Some(&'{');
+        let mut first = true;
+        let mut after_static = false;
+        let alone = words.iter().filter(|w| w.2 != T::Comment).count() == 1;
+        for (start, end, ty) in words {
+            let ty = match ty {
+                T::Variable if first || after_static => {
+                    let word: String = chars[start..end].iter().collect();
+                    if first && word == "static" {
+                        after_static = true;
+                        first = false;
+                        out.push(SemanticToken::new(i + 1, start + 1, end + 1, T::Keyword, Modifiers::NONE));
+                        continue;
+                    }
+                    after_static = false;
+                    if opens { T::Keyword } else if alone { T::EnumMember } else { T::Property }
+                }
+                T::Variable => T::EnumMember,
+                other => other,
+            };
+            if ty != T::Comment {
+                first = false;
+            }
+            out.push(SemanticToken::new(i + 1, start + 1, end + 1, ty, Modifiers::NONE));
+        }
+    }
+    out
+}
+
+/// [`semantic_tokens`] in the editor's wire format.
+pub fn encoded_semantic_tokens(src: &str) -> Vec<u32> {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
+    parser_rs::semantic::encode(semantic_tokens(src), src)
+}

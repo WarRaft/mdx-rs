@@ -83,3 +83,39 @@ fn extents_recalculated() {
     assert_eq!(m.geosets()[0].sequence_extents[0], e);
     assert_eq!(e.radius, 96.0);
 }
+
+#[test]
+fn keys_set_and_deleted() {
+    let mut m = model(800);
+    let track = |m: &Model, kind: TrackKind| m.bones()[0].node.tracks.iter().find(|t| kind.of(t)).cloned();
+    // Into the Hermite translation: in frame order, tangents of its value.
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Translation, frame: 500, value: vec![1.0, 2.0, 3.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Translation, frame: 200, value: vec![0.0, 0.0, 5.0], in_tan: None, out_tan: None }).unwrap();
+    let Some(NodeTrack::Translation(t)) = track(&m, TrackKind::Translation) else { panic!() };
+    assert_eq!(t.keys.iter().map(|k| k.frame).collect::<Vec<_>>(), [0, 200, 500]);
+    assert_eq!(t.keys[2].tangents, Some(([1.0, 2.0, 3.0], [1.0, 2.0, 3.0])));
+    // A rotation in degrees: a quaternion; a scaling the bone hadn't: a linear track made.
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Rotation, frame: 0, value: vec![0.0, 0.0, 90.0], in_tan: None, out_tan: None }).unwrap();
+    let Some(NodeTrack::Rotation(r)) = track(&m, TrackKind::Rotation) else { panic!() };
+    let q = r.keys[0].value;
+    assert!((q[2] - 0.70710677).abs() < 1e-6 && (q[3] - 0.70710677).abs() < 1e-6, "{q:?}");
+    apply(&mut m, &Op::SetKey { node: "Root".into(), track: TrackKind::Scaling, frame: 100, value: vec![2.0, 2.0, 2.0], in_tan: None, out_tan: None }).unwrap();
+    let Some(NodeTrack::Scaling(sc)) = track(&m, TrackKind::Scaling) else { panic!() };
+    assert_eq!((sc.interpolation, sc.global_sequence, sc.keys[0].tangents), (1, -1, None));
+    // Linear: the tangents gone; Bezier: back, of the values.
+    apply(&mut m, &Op::SetTrack { node: "Root".into(), track: TrackKind::Translation, interpolation: Some(1), global_sequence: None }).unwrap();
+    let Some(NodeTrack::Translation(t)) = track(&m, TrackKind::Translation) else { panic!() };
+    assert!(t.keys.iter().all(|k| k.tangents.is_none()));
+    apply(&mut m, &Op::DeleteKey { node: "Root".into(), track: TrackKind::Translation, frame: 200 }).unwrap();
+    assert!(apply(&mut m, &Op::DeleteKey { node: "Root".into(), track: TrackKind::Translation, frame: 200 }).is_err());
+    assert!(apply(&mut m, &Op::SetTrack { node: "Root".into(), track: TrackKind::Translation, interpolation: None, global_sequence: Some(0) }).is_err());
+    apply(&mut m, &Op::DeleteTrack { node: "Root".into(), track: TrackKind::Scaling }).unwrap();
+    assert!(track(&m, TrackKind::Scaling).is_none());
+    // Writes and reads back, as MDL too (without the made-up ATCH).
+    m.chunks.retain(|c| !matches!(c, Chunk::Other { .. }));
+    let bytes = m.to_bytes().unwrap();
+    assert_eq!(crate::parse(&bytes).unwrap(), m);
+    // (The MDL's chunks in its own order: the bones compared.)
+    let text = crate::mdl::to_mdl(&m).unwrap();
+    assert_eq!(crate::mdl::parse(text.as_bytes()).unwrap().bones(), m.bones());
+}

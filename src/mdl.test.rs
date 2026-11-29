@@ -425,3 +425,20 @@ fn probe_one() {
         }
     }
 }
+
+#[test]
+fn highlighted() {
+    use parser_rs::semantic::SemanticType as T;
+    let src = "Geoset { // one\n\tFilterMode Blend,\n\tUnshaded,\n\tstatic Alpha 0.5,\n\tTranslation 1 {\n\t\tHermite,\n\t\t100: { 1, 2, 3 },\n\t}\n\tImage \"Textures\\\\A.blp\",\n}\n";
+    let got: Vec<(usize, usize, T)> = semantic_tokens(src).iter().map(|t| (t.line, t.start_col, t.ty)).collect();
+    assert_eq!(got, [
+        (1, 1, T::Keyword), (1, 10, T::Comment),
+        (2, 2, T::Property), (2, 13, T::EnumMember),
+        (3, 2, T::EnumMember),
+        (4, 2, T::Keyword), (4, 9, T::Property), (4, 15, T::Number),
+        (5, 2, T::Keyword), (5, 14, T::Number),
+        (6, 3, T::EnumMember),
+        (7, 3, T::Number), (7, 10, T::Number), (7, 13, T::Number), (7, 16, T::Number),
+        (9, 2, T::Property), (9, 8, T::String),
+    ]);
+}

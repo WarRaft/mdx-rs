@@ -53,7 +53,20 @@ the geosets' extents of it. `SetModel`, `SetTexture`, `SetMaterial`,
 `DeleteSequence`, `RenameNode`, `DeleteGeoset`, `Scale` (vertices,
 pivots, extents, translation keys and their tangents), `Translate`,
 `RecalculateExtents` (a geoset's box of its vertices; the model's and
-its animations' of them all, the radius half the diagonal). wc3-mcp's
+its animations' of them all, the radius half the diagonal). The keys of
+a node's translation, rotation and scaling: `SetKey` (a key at a frame
+set or added in frame order; the track made, linear, when the node
+hasn't one; a rotation given as Euler degrees about X, Y, then Z, or a
+quaternion; a Hermite or Bezier key without tangents gets its value's),
+`DeleteKey`, `SetTrack` (interpolation: a Hermite or Bezier track's
+keys get tangents, a linear one's lose them; the global sequence),
+`DeleteTrack`.
+
+`mdl::semantic_tokens`: MDL's highlighting, line by line: a line's first
+word a section or key block when the line opens one (`Geoset {`,
+`Translation 2 {`), else a field (`FilterMode Blend,`), or a flag when
+alone (`Unshaded,`, `Hermite,`); `static` a keyword; a value's word an
+enum member; numbers (frames too), strings, `//` comments. wc3-mcp's
 `mdx_edit` gives them to a model on disk, `mdx_write` takes MDL text.
 
 ## MDL

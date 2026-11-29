@@ -23,6 +23,13 @@
 //! - `Scale`, `Translate`: the whole model (`StaticMeshScaleAction`,
 //!   `StaticMeshMoveAction`): its vertices, pivots, extents, and on
 //!   `Scale` the nodes' translation keys too;
+//! - `SetKey`, `DeleteKey`, `SetTrack`, `DeleteTrack`: a node's
+//!   translation, rotation or scaling keys (`AddKeyframeAction`,
+//!   `SetKeyframeAction`, `DeleteAction` of a key, `AddTimelineAction`):
+//!   a key at a frame set (the track made when it hasn't one, the keys
+//!   kept in frame order) or deleted; a track's interpolation (a Hermite
+//!   or Bezier one's keys given tangents, their values, when they had
+//!   none; dropped for linear) and global sequence;
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -46,6 +53,107 @@ pub enum Op {
     Scale { factor: f32 },
     Translate { by: [f32; 3] },
     RecalculateExtents,
+    /// A key of `node`'s `track` at `frame`: `value` 3 numbers (a
+    /// rotation's Euler angles in degrees, about X, then Y, then Z) or 4
+    /// (a rotation's quaternion x, y, z, w); its tangents the same.
+    SetKey { node: String, track: TrackKind, frame: i32, value: Vec<f32>, in_tan: Option<Vec<f32>>, out_tan: Option<Vec<f32>> },
+    DeleteKey { node: String, track: TrackKind, frame: i32 },
+    /// `interpolation`: 0 none, 1 linear, 2 Hermite, 3 Bezier;
+    /// `global_sequence`: an index, or -1 for none.
+    SetTrack { node: String, track: TrackKind, interpolation: Option<u32>, global_sequence: Option<i32> },
+    DeleteTrack { node: String, track: TrackKind },
+}
+
+/// A node's track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKind {
+    Translation,
+    Rotation,
+    Scaling,
+}
+
+impl TrackKind {
+    pub fn from_name(name: &str) -> Option<TrackKind> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "translation" | "kgtr" => TrackKind::Translation,
+            "rotation" | "kgrt" => TrackKind::Rotation,
+            "scaling" | "kgsc" => TrackKind::Scaling,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            TrackKind::Translation => "Translation",
+            TrackKind::Rotation => "Rotation",
+            TrackKind::Scaling => "Scaling",
+        }
+    }
+
+    fn of(self, t: &NodeTrack) -> bool {
+        matches!((self, t), (TrackKind::Translation, NodeTrack::Translation(_)) | (TrackKind::Rotation, NodeTrack::Rotation(_)) | (TrackKind::Scaling, NodeTrack::Scaling(_)))
+    }
+}
+
+/// The interpolations' names, by number.
+pub const INTERPOLATIONS: [&str; 4] = ["DontInterp", "Linear", "Hermite", "Bezier"];
+
+/// A quaternion (x, y, z, w) of Euler angles in degrees: turned about X,
+/// then Y, then Z.
+pub fn quaternion(degrees: [f32; 3]) -> [f32; 4] {
+    let [x, y, z] = degrees.map(|d| d.to_radians() / 2.0);
+    let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
+    [sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz, cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz]
+}
+
+fn vec3(v: &[f32], what: &str) -> Result<[f32; 3], String> {
+    <[f32; 3]>::try_from(v).map_err(|_| format!("{what}: 3 numbers, not {}", v.len()))
+}
+
+fn vec4(v: &[f32], what: &str) -> Result<[f32; 4], String> {
+    match v.len() {
+        3 => Ok(quaternion([v[0], v[1], v[2]])),
+        4 => Ok([v[0], v[1], v[2], v[3]]),
+        n => Err(format!("{what}: 3 numbers (degrees) or 4 (a quaternion), not {n}")),
+    }
+}
+
+/// `keys` with one at `frame` set, in frame order; the tangents given, or
+/// for a Hermite or Bezier track the value's when none.
+fn set_key<T: Copy>(track: &mut crate::Track<T>, frame: i32, value: T, tangents: Option<(T, T)>) -> &'static str {
+    let tangents = if track.interpolation >= 2 { Some(tangents.unwrap_or((value, value))) } else { None };
+    let key = crate::Key { frame, value, tangents };
+    match track.keys.binary_search_by_key(&frame, |k| k.frame) {
+        Ok(i) => {
+            track.keys[i] = key;
+            "set"
+        }
+        Err(i) => {
+            track.keys.insert(i, key);
+            "added"
+        }
+    }
+}
+
+fn interpolate<T: Copy>(track: &mut crate::Track<T>, interpolation: Option<u32>, global_sequence: Option<i32>) {
+    if let Some(i) = interpolation {
+        track.interpolation = i;
+        for k in &mut track.keys {
+            k.tangents = if i >= 2 { Some(k.tangents.unwrap_or((k.value, k.value))) } else { None };
+        }
+    }
+    if let Some(g) = global_sequence {
+        track.global_sequence = g;
+    }
+}
+
+fn empty<T>() -> crate::Track<T> {
+    crate::Track { interpolation: 1, global_sequence: -1, keys: Vec::new() }
+}
+
+/// The node named `name`, or why not.
+fn node_named<'a>(m: &'a mut Model, name: &str) -> Result<&'a mut Node, String> {
+    nodes_mut(m).into_iter().find(|n| n.name.text() == name).ok_or(format!("no bone, helper, emitter, light or ribbon named {name:?}"))
 }
 
 /// The box of `points`, its radius half its diagonal; `None` without any.
@@ -329,6 +437,85 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             each_extent(m, |e| move_extent(e, *by));
             Ok(format!("moved by {by:?}: {vertices} vertices, the pivots and extents"))
+        }
+        Op::SetKey { node, track, frame, value, in_tan, out_tan } => {
+            let n = node_named(m, node)?;
+            if !n.tracks.iter().any(|t| track.of(t)) {
+                n.tracks.push(match track {
+                    TrackKind::Translation => NodeTrack::Translation(empty()),
+                    TrackKind::Rotation => NodeTrack::Rotation(empty()),
+                    TrackKind::Scaling => NodeTrack::Scaling(empty()),
+                });
+            }
+            let t = n.tracks.iter_mut().find(|t| track.of(t)).expect("made");
+            let what = match t {
+                NodeTrack::Translation(t) | NodeTrack::Scaling(t) => {
+                    let tangents = match (in_tan, out_tan) {
+                        (Some(a), Some(b)) => Some((vec3(a, "in_tan")?, vec3(b, "out_tan")?)),
+                        (None, None) => None,
+                        _ => return Err("a key's tangents: both or none".into()),
+                    };
+                    set_key(t, *frame, vec3(value, "the value")?, tangents)
+                }
+                NodeTrack::Rotation(t) => {
+                    let tangents = match (in_tan, out_tan) {
+                        (Some(a), Some(b)) => Some((vec4(a, "in_tan")?, vec4(b, "out_tan")?)),
+                        (None, None) => None,
+                        _ => return Err("a key's tangents: both or none".into()),
+                    };
+                    set_key(t, *frame, vec4(value, "the value")?, tangents)
+                }
+            };
+            Ok(format!("{node:?} {}: the key at {frame} {what}", track.name()))
+        }
+        Op::DeleteKey { node, track, frame } => {
+            let n = node_named(m, node)?;
+            let t = n.tracks.iter_mut().find(|t| track.of(t)).ok_or(format!("{node:?} has no {} keys", track.name()))?;
+            let gone = match t {
+                NodeTrack::Translation(t) | NodeTrack::Scaling(t) => t.keys.iter().position(|k| k.frame == *frame).map(|i| t.keys.remove(i)).is_some(),
+                NodeTrack::Rotation(t) => t.keys.iter().position(|k| k.frame == *frame).map(|i| t.keys.remove(i)).is_some(),
+            };
+            if !gone {
+                return Err(format!("{node:?} has no {} key at {frame}", track.name()));
+            }
+            Ok(format!("{node:?} {}: the key at {frame} deleted", track.name()))
+        }
+        Op::SetTrack { node, track, interpolation, global_sequence } => {
+            if let Some(i) = interpolation.filter(|i| *i > 3) {
+                return Err(format!("interpolation {i}: 0 to 3 ({})", INTERPOLATIONS.join(", ")));
+            }
+            let globals = m.global_sequences().len() as i32;
+            if let Some(g) = global_sequence.filter(|g| *g < -1 || *g >= globals) {
+                return Err(format!("no global sequence {g}: there are {globals} (-1 for none)"));
+            }
+            let n = node_named(m, node)?;
+            if !n.tracks.iter().any(|t| track.of(t)) {
+                n.tracks.push(match track {
+                    TrackKind::Translation => NodeTrack::Translation(empty()),
+                    TrackKind::Rotation => NodeTrack::Rotation(empty()),
+                    TrackKind::Scaling => NodeTrack::Scaling(empty()),
+                });
+            }
+            let (i, g) = match n.tracks.iter_mut().find(|t| track.of(t)).expect("made") {
+                NodeTrack::Translation(t) | NodeTrack::Scaling(t) => {
+                    interpolate(t, *interpolation, *global_sequence);
+                    (t.interpolation, t.global_sequence)
+                }
+                NodeTrack::Rotation(t) => {
+                    interpolate(t, *interpolation, *global_sequence);
+                    (t.interpolation, t.global_sequence)
+                }
+            };
+            Ok(format!("{node:?} {}: {}, global sequence {g}", track.name(), INTERPOLATIONS.get(i as usize).unwrap_or(&"?")))
+        }
+        Op::DeleteTrack { node, track } => {
+            let n = node_named(m, node)?;
+            let before = n.tracks.len();
+            n.tracks.retain(|t| !track.of(t));
+            if n.tracks.len() == before {
+                return Err(format!("{node:?} has no {} keys", track.name()));
+            }
+            Ok(format!("{node:?}: its {} keys deleted", track.name()))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
