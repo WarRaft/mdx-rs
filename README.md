@@ -152,6 +152,11 @@ through an animation in the game), `DeleteGeosetAlphaKey`;
 visibility: its animation, its keys of each of the other model's
 animations moved to this one's of the same name.
 
+Particle emitters (`PRE2`): `SetEmitter` (every static field, its
+segments' colours as red, green, blue; a field a track animates keeps
+its keys, said), `AddEmitter` (under a node at a point, as another or a
+new white puff; its id the next).
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

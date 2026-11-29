@@ -97,6 +97,77 @@ pub fn numbers(o: &Value, key: &str) -> Result<Option<Vec<f32>>, String> {
     }
 }
 
+/// `n` numbers of `key`.
+fn fixed_numbers<const N: usize>(o: &Value, key: &str) -> Result<Option<[f32; N]>, String> {
+    match numbers(o, key)? {
+        None => Ok(None),
+        Some(v) => <[f32; N]>::try_from(v.as_slice()).map(Some).map_err(|_| format!("`{key}`: {N} numbers")),
+    }
+}
+
+/// A particle emitter's fields (`set_emitter`).
+fn emitter_fields(o: &Value) -> Result<crate::edit::EmitterFields, String> {
+    use crate::edit::EMITTER_FILTER_MODES;
+    let f = |k: &str| number(o, k).map(|n| n.map(|n| n as f32));
+    let u = |k: &str| index(o, k);
+    let cells = |k: &str| -> Result<Option<[u32; 3]>, String> { Ok(fixed_numbers::<3>(o, k)?.map(|v| v.map(|x| x.max(0.0) as u32))) };
+    let colors = match o.get("colors") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) if a.len() == 3 => {
+            let mut out = [[0.0f32; 3]; 3];
+            for (i, c) in a.iter().enumerate() {
+                let c = c.as_array().filter(|c| c.len() == 3).ok_or("`colors`: three [red, green, blue], 0 to 1")?;
+                for (k, x) in c.iter().enumerate() {
+                    out[i][k] = x.as_f64().ok_or("`colors`: numbers")? as f32;
+                }
+            }
+            Some(out)
+        }
+        Some(_) => return Err("`colors`: three [red, green, blue], 0 to 1".into()),
+    };
+    let filter_mode = match o.get("filter_mode") {
+        Some(Value::String(s)) => Some(EMITTER_FILTER_MODES.iter().position(|m| m.eq_ignore_ascii_case(s)).ok_or(format!("filter mode {s:?}: {}", EMITTER_FILTER_MODES.join(", ")))? as u32),
+        _ => u("filter_mode")?,
+    };
+    let head_or_tail = match o.get("head_or_tail") {
+        Some(Value::String(s)) => Some(["head", "tail", "both"].iter().position(|m| m.eq_ignore_ascii_case(s)).ok_or("`head_or_tail`: head, tail or both")? as u32),
+        _ => u("head_or_tail")?,
+    };
+    Ok(crate::edit::EmitterFields {
+        speed: f("speed")?,
+        variation: f("variation")?,
+        latitude: f("latitude")?,
+        gravity: f("gravity")?,
+        life_span: f("life_span")?,
+        emission_rate: f("emission_rate")?,
+        width: f("width")?,
+        length: f("length")?,
+        filter_mode,
+        rows: u("rows")?,
+        columns: u("columns")?,
+        head_or_tail,
+        tail_length: f("tail_length")?,
+        time_middle: f("time_middle")?,
+        colors,
+        alphas: fixed_numbers::<3>(o, "alphas")?.map(|v| v.map(|x| x.clamp(0.0, 255.0) as u8)),
+        scaling: fixed_numbers::<3>(o, "scaling")?,
+        head_intervals: cells("head_intervals")?,
+        head_decay_intervals: cells("head_decay_intervals")?,
+        tail_intervals: cells("tail_intervals")?,
+        tail_decay_intervals: cells("tail_decay_intervals")?,
+        texture: u("texture")?,
+        squirt: flag(o, "squirt")?,
+        priority_plane: number(o, "priority_plane")?.map(|n| n as i32),
+        replaceable_id: u("replaceable_id")?,
+        unshaded: flag(o, "unshaded")?,
+        unfogged: flag(o, "unfogged")?,
+        sort_far_z: flag(o, "sort_far_z")?,
+        line_emitter: flag(o, "line_emitter")?,
+        model_space: flag(o, "model_space")?,
+        xy_quad: flag(o, "xy_quad")?,
+    })
+}
+
 /// An operation from its JSON: `{"op": "set_layer", "material": 0, ...}`
 /// (the names and fields as wc3-mcp's `mdx_edit` says them). `other`
 /// reads an import's other model of the operation (its `from`).
@@ -126,6 +197,8 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
         "set_geoset_material" => Op::SetGeosetMaterial { geoset: need(o, "geoset")?, material: need(o, "material")? },
         "set_geoset_alpha" => Op::SetGeosetAlpha { geoset: need(o, "geoset")?, frame: number(o, "frame")?.map(|f| f.round() as i32), alpha: number(o, "alpha")?.ok_or("`alpha` is needed (0 hidden, 1 shown)")? as f32 },
         "delete_geoset_alpha_key" => Op::DeleteGeosetAlphaKey { geoset: need(o, "geoset")?, frame: number(o, "frame")?.ok_or("`frame` is needed")?.round() as i32 },
+        "set_emitter" => Op::SetEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, set: Box::new(emitter_fields(o)?) },
+        "add_emitter" => Op::AddEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "set_sequence" => Op::SetSequence { index: need(o, "index")?, name: string(o, "name")?, start: index(o, "start")?, end: index(o, "end")?, move_speed: f32_of("move_speed")?, rarity: f32_of("rarity")?, looping: flag(o, "looping")? },
         "delete_sequence" => Op::DeleteSequence { index: need(o, "index")? },
         "rename_node" => Op::RenameNode { name: string(o, "name")?.ok_or("`name` is needed")?, to: string(o, "to")?.ok_or("`to` is needed")? },
@@ -184,7 +257,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter")),
     })
 }
 

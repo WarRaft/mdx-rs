@@ -87,6 +87,18 @@
 //! An imported geoset's visibility comes with it: its geoset animation's
 //! alpha and colour, their keys within each of the other model's
 //! animations moved to this model's of the same name (none: left out);
+//! - `SetEmitter`, `AddEmitter`: a particle emitter's (`PRE2`, Retera's
+//!   particle editor): its speed, variation, latitude, gravity, life span,
+//!   emission rate, width, length, filter mode, texture's cells (rows,
+//!   columns), head or tail, tail length, the middle of a particle's life,
+//!   its three segments' colours (red, green, blue: as the file has
+//!   them), alphas and scaling, the cells head and tail show, its
+//!   texture, squirt, priority plane, replaceable texture, flags
+//!   (unshaded, unfogged, sorted far first, a line emitter, in the
+//!   model's space, a quad on XY); a value a track animates keeps it (its
+//!   keys stand: said). A new one under a node, at a point: as another, or
+//!   Retera's new emitter's (a white blended puff); its id the next.
+//!   (Deleted: not, a node's id the chunks kept as bytes may name.)
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -117,6 +129,8 @@ pub enum Op {
     AddLayer { material: usize, texture: u32, filter_mode: u32 },
     DeleteLayer { material: usize, layer: usize },
     SetGeosetMaterial { geoset: usize, material: usize },
+    SetEmitter { name: String, set: Box<EmitterFields> },
+    AddEmitter { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     /// `frame`: a key there; none: the alpha all through.
     SetGeosetAlpha { geoset: usize, frame: Option<i32>, alpha: f32 },
     DeleteGeosetAlphaKey { geoset: usize, frame: i32 },
@@ -422,6 +436,47 @@ pub enum Vertices {
     /// Those that a node (by name) moves.
     Of(String),
 }
+
+/// A particle emitter's fields to set; each `None` left as it is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmitterFields {
+    pub speed: Option<f32>,
+    pub variation: Option<f32>,
+    pub latitude: Option<f32>,
+    pub gravity: Option<f32>,
+    pub life_span: Option<f32>,
+    pub emission_rate: Option<f32>,
+    pub width: Option<f32>,
+    pub length: Option<f32>,
+    /// 0 blend, 1 additive, 2 modulate, 3 modulate 2x, 4 alpha key.
+    pub filter_mode: Option<u32>,
+    pub rows: Option<u32>,
+    pub columns: Option<u32>,
+    /// 0 head, 1 tail, 2 both.
+    pub head_or_tail: Option<u32>,
+    pub tail_length: Option<f32>,
+    pub time_middle: Option<f32>,
+    pub colors: Option<[[f32; 3]; 3]>,
+    pub alphas: Option<[u8; 3]>,
+    pub scaling: Option<[f32; 3]>,
+    pub head_intervals: Option<[u32; 3]>,
+    pub head_decay_intervals: Option<[u32; 3]>,
+    pub tail_intervals: Option<[u32; 3]>,
+    pub tail_decay_intervals: Option<[u32; 3]>,
+    pub texture: Option<u32>,
+    pub squirt: Option<bool>,
+    pub priority_plane: Option<i32>,
+    pub replaceable_id: Option<u32>,
+    pub unshaded: Option<bool>,
+    pub unfogged: Option<bool>,
+    pub sort_far_z: Option<bool>,
+    pub line_emitter: Option<bool>,
+    pub model_space: Option<bool>,
+    pub xy_quad: Option<bool>,
+}
+
+/// A particle emitter's filter modes, by name.
+pub const EMITTER_FILTER_MODES: [&str; 5] = ["Blend", "Additive", "Modulate", "Modulate2x", "AlphaKey"];
 
 /// A node's track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1637,6 +1692,148 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             let color = a.color_track();
             a.set_tracks((!track.keys.is_empty()).then_some(&track), color.as_ref());
             Ok(format!("geoset {geoset}: the alpha key at {frame} deleted"))
+        }
+        Op::SetEmitter { name, set } => {
+            let f = set.as_ref();
+            let textures = m.textures().len() as u32;
+            if let Some(t) = f.texture.filter(|t| *t >= textures) {
+                return Err(format!("no texture {t}: there are {textures}"));
+            }
+            if let Some(x) = f.filter_mode.filter(|x| *x as usize >= EMITTER_FILTER_MODES.len()) {
+                return Err(format!("filter mode {x}: 0 to 4 ({})", EMITTER_FILTER_MODES.join(", ")));
+            }
+            if f.rows == Some(0) || f.columns == Some(0) {
+                return Err("rows and columns: 1 at least".into());
+            }
+            let es = items_mut!(m, Emitters2).ok_or("the model has no particle emitters")?;
+            let e = es.iter_mut().find(|e| e.node.name.text() == *name).ok_or(format!("no particle emitter named {name:?}"))?;
+            let mut keyed = Vec::new();
+            macro_rules! put {
+                ($field:ident, $tag:expr) => {
+                    if let Some(v) = f.$field {
+                        e.$field = v;
+                        let tag: &[u8; 4] = $tag;
+                        if e.tracks.iter().any(|(t, _)| t == tag) {
+                            keyed.push(stringify!($field));
+                        }
+                    }
+                };
+                ($field:ident) => {
+                    if let Some(v) = f.$field {
+                        e.$field = v;
+                    }
+                };
+            }
+            put!(speed, b"KP2S");
+            put!(variation, b"KP2R");
+            put!(latitude, b"KP2L");
+            put!(gravity, b"KP2G");
+            put!(emission_rate, b"KP2E");
+            put!(width, b"KP2W");
+            put!(length, b"KP2N");
+            put!(life_span);
+            put!(filter_mode);
+            put!(rows);
+            put!(columns);
+            put!(head_or_tail);
+            put!(tail_length);
+            put!(time_middle);
+            put!(head_intervals);
+            put!(head_decay_intervals);
+            put!(tail_intervals);
+            put!(tail_decay_intervals);
+            put!(priority_plane);
+            put!(replaceable_id);
+            if let Some(v) = f.colors {
+                e.segment_colors = v;
+            }
+            if let Some(v) = f.alphas {
+                e.segment_alphas = v;
+            }
+            if let Some(v) = f.scaling {
+                e.segment_scaling = v;
+            }
+            if let Some(t) = f.texture {
+                e.texture_id = t;
+            }
+            if let Some(v) = f.squirt {
+                e.squirt = v as u32;
+            }
+            for (on, flag) in [(f.unshaded, 0x8000), (f.sort_far_z, 0x10000), (f.line_emitter, 0x20000), (f.unfogged, 0x40000), (f.model_space, 0x80000), (f.xy_quad, 0x100000)] {
+                bit(&mut e.node.flags, flag, on);
+            }
+            let said = if keyed.is_empty() { String::new() } else { format!(" (a track keys {}: its keys stand)", keyed.join(", ")) };
+            Ok(format!("particle emitter {name:?} set{said}"))
+        }
+        Op::AddEmitter { name, parent, pivot, like } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let ids = node_ids(m);
+            if ids.iter().any(|n| n.0 == *name) || m.emitters2().iter().any(|e| e.node.name.text() == *name) {
+                return Err(format!("a node is named {name:?} already"));
+            }
+            let parent_id = match parent {
+                Some(p) => ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1,
+                None => u32::MAX,
+            };
+            let mut e = match like {
+                Some(l) => m.emitters2().iter().find(|e| e.node.name.text() == *l).cloned().ok_or(format!("no particle emitter named {l:?}"))?,
+                None => {
+                    if m.textures().is_empty() {
+                        return Err("the model has no textures: add one first (add_texture)".into());
+                    }
+                    crate::Emitter2 {
+                        node: Node { name: Fixed::new("", 80), object_id: 0, parent_id: u32::MAX, flags: 0x1000, tracks: Vec::new() },
+                        speed: 50.0,
+                        variation: 0.0,
+                        latitude: 0.0,
+                        gravity: 0.0,
+                        life_span: 1.0,
+                        emission_rate: 10.0,
+                        length: 20.0,
+                        width: 20.0,
+                        filter_mode: 0,
+                        rows: 1,
+                        columns: 1,
+                        head_or_tail: 0,
+                        tail_length: 0.0,
+                        time_middle: 0.5,
+                        segment_colors: [[1.0; 3]; 3],
+                        segment_alphas: [255, 255, 0],
+                        segment_scaling: [10.0, 10.0, 10.0],
+                        head_intervals: [0, 0, 1],
+                        head_decay_intervals: [0, 0, 1],
+                        tail_intervals: [0, 0, 1],
+                        tail_decay_intervals: [0, 0, 1],
+                        texture_id: 0,
+                        squirt: 0,
+                        priority_plane: 0,
+                        replaceable_id: 0,
+                        tracks: Vec::new(),
+                    }
+                }
+            };
+            // Its id the next, its pivot there.
+            let pivots = m.pivots().len() as u32;
+            let most = ids.iter().map(|n| n.1 + 1).chain(m.emitters2().iter().map(|e| e.node.object_id + 1)).max().unwrap_or(0);
+            let id = most.max(pivots);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Pivots(_))) {
+                let at = place_of(m, b"PIVT");
+                m.chunks.insert(at, Chunk::Pivots(Vec::new()));
+            }
+            let p = items_mut!(m, Pivots).expect("made");
+            p.resize(id as usize, [0.0; 3]);
+            p.push(*pivot);
+            e.node.name = Fixed::new(name, 80);
+            e.node.object_id = id;
+            e.node.parent_id = parent_id;
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Emitters2(_))) {
+                let at = place_of(m, b"PRE2");
+                m.chunks.insert(at, Chunk::Emitters2(Vec::new()));
+            }
+            items_mut!(m, Emitters2).expect("made").push(e);
+            Ok(format!("particle emitter {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

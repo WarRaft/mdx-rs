@@ -364,3 +364,23 @@ fn an_imported_geosets_visibility_by_the_animations_names() {
     let keys: Vec<(i32, f32)> = a.alpha_track().unwrap().keys.iter().map(|k| (k.frame, k.value)).collect();
     assert_eq!(keys, [(5000, 0.0), (5300, 1.0)]);
 }
+
+#[test]
+fn particle_emitters_added_and_set() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddEmitter { name: "Smoke".into(), parent: Some("Root".into()), pivot: [0.0, 0.0, 50.0], like: None }).unwrap();
+    let e = &m.emitters2()[0];
+    assert_eq!((e.node.object_id, e.node.parent_id, e.node.flags, m.pivots()[1]), (1, 0, 0x1000, [0.0, 0.0, 50.0]));
+    let set = EmitterFields { emission_rate: Some(40.0), filter_mode: Some(1), colors: Some([[1.0, 0.5, 0.0]; 3]), alphas: Some([0, 255, 0]), unshaded: Some(true), ..Default::default() };
+    apply(&mut m, &Op::SetEmitter { name: "Smoke".into(), set: Box::new(set) }).unwrap();
+    let e = &m.emitters2()[0];
+    assert_eq!((e.emission_rate, e.filter_mode, e.segment_colors[0], e.segment_alphas, e.node.flags), (40.0, 1, [1.0, 0.5, 0.0], [0, 255, 0], 0x9000));
+    // As it, another.
+    apply(&mut m, &Op::AddEmitter { name: "Smoke2".into(), parent: None, pivot: [10.0, 0.0, 0.0], like: Some("Smoke".into()) }).unwrap();
+    assert_eq!((m.emitters2()[1].emission_rate, m.emitters2()[1].node.object_id), (40.0, 2));
+    assert!(apply(&mut m, &Op::SetEmitter { name: "Smoke".into(), set: Box::new(EmitterFields { texture: Some(9), ..Default::default() }) }).is_err());
+    assert!(apply(&mut m, &Op::AddEmitter { name: "Smoke".into(), parent: None, pivot: [0.0; 3], like: None }).is_err());
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+    let text = crate::mdl::to_mdl(&m).unwrap();
+    assert!(text.contains("ParticleEmitter2 \"Smoke2\""), "{text}");
+}
