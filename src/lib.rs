@@ -8,6 +8,7 @@
 
 use parser_rs::bin::{BinError, BinResult, Reader, Writer};
 
+pub mod convert;
 pub mod edit;
 pub mod mdl;
 

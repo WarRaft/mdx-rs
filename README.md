@@ -46,6 +46,20 @@ collision shapes (`CLID`: box, plane, sphere, cylinder; corners or
 middle, radius); `Model::cameras` (`CAMS`: position, target, field of
 view, clips).
 
+## Saving as classic
+
+`convert::to_classic`: a Reforged model (900 on) as the classic game
+reads it (800), as WhiteoutFlakes' and Retera's Save As: each layer its
+diffuse texture (an HD layer's other slots dropped, its emissive and
+fresnel too, its texture and alpha tracks kept), the further levels of
+detail deleted, the tangents dropped, the skin made matrix groups (the
+weights the same each; more than 256 sets of bones: each vertex's two
+heaviest, else its heaviest), cameras without Reforged's variant, the
+chunks classic hasn't (`CORN`, `FAFX`, `BPOS`, a later version's
+`LITE`) left out; what was left out said. Every HD model of the game's
+storage (5607) saves and reads back (`convert.test.rs`, `CASC_GAME`).
+Its texture paths stay Reforged's: the classic game hasn't those files.
+
 ## Editing
 
 `edit::apply(model, op)`: one operation, as Retera's Model Studio's
