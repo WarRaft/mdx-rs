@@ -227,14 +227,67 @@ impl Layer {
 
 impl Geoset {
     /// `SKIN` as each vertex's four bones (node ids) and four weights
-    /// (out of 255): a byte an entry up to 1300, two from 1400; `None`
-    /// without one.
+    /// (out of 255); `None` without one. The file has each bone as an
+    /// index into the geoset's matrices (`MATS`, [`matrix_indices`]):
+    /// checked on Reforged's 4954 HD models, none past them, and through
+    /// them a vertex's bones its matrix group's wherever the two agree.
+    /// [`skin_raw`](Self::skin_raw) as the file has it.
+    ///
+    /// [`matrix_indices`]: Self::matrix_indices
     pub fn skin_of(&self, version: u32) -> Option<Vec<[u16; 8]>> {
+        let raw = self.skin_raw(version)?;
+        Some(
+            raw.into_iter()
+                .map(|e| std::array::from_fn(|k| if k < 4 { self.matrix_indices.get(e[k] as usize).map_or(e[k], |id| *id as u16) } else { e[k] }))
+                .collect(),
+        )
+    }
+
+    /// `SKIN` as the file has it: each vertex's four bones (indices into
+    /// the geoset's matrices) and weights; a byte an entry up to 1300, two
+    /// from 1400.
+    pub fn skin_raw(&self, version: u32) -> Option<Vec<[u16; 8]>> {
         let b = self.skin.as_ref()?;
         let wide = version >= 1400;
         let entry = |i: usize| if wide { u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) } else { b[i] as u16 };
         let n = b.len() / if wide { 2 } else { 1 } / 8;
         Some((0..n).map(|v| std::array::from_fn(|k| entry(v * 8 + k))).collect())
+    }
+
+    /// `SKIN` set from each vertex's four bones (node ids) and weights:
+    /// each bone written as its index into the geoset's matrices, a bone
+    /// they haven't added to them (a matrix group of its own, which no
+    /// vertex has). A bone of no weight: index 0.
+    pub fn set_skin_nodes(&mut self, version: u32, entries: &[[u16; 8]]) {
+        let wide = version >= 1400;
+        let mut out = Vec::with_capacity(entries.len() * if wide { 16 } else { 8 });
+        for e in entries {
+            for k in 0..8 {
+                let v = if k < 4 {
+                    if e[4 + k] == 0 && e[k] == 0 {
+                        0
+                    } else {
+                        let id = e[k] as u32;
+                        match self.matrix_indices.iter().position(|x| *x == id) {
+                            Some(i) => i as u16,
+                            None => {
+                                self.matrix_indices.push(id);
+                                self.matrix_groups.push(1);
+                                (self.matrix_indices.len() - 1) as u16
+                            }
+                        }
+                    }
+                } else {
+                    e[k]
+                };
+                if wide {
+                    out.extend(v.to_le_bytes());
+                } else {
+                    out.push(v.min(0xFF) as u8);
+                }
+            }
+        }
+        self.skin = Some(out);
     }
 }
 
@@ -1405,7 +1458,6 @@ impl Model {
                 id
             }
         };
-        let version = self.version();
         fn node(n: &mut Node, fix: &dyn Fn(u32) -> u32) {
             n.object_id = fix(n.object_id);
             n.parent_id = fix(n.parent_id);
@@ -1439,13 +1491,15 @@ impl Model {
                 }
                 Chunk::Geosets(v) => {
                     for g in v {
-                        // A group that named it: its heir once there.
+                        // A group that named it: its heir once there (not with a
+                        // skin: its bones are places in the matrices, kept).
+                        let skinned = g.skin.is_some();
                         let mut at = 0usize;
                         let mut indices = Vec::new();
                         for size in g.matrix_groups.iter_mut() {
                             let old: Vec<u32> = g.matrix_indices.iter().skip(at).take(*size as usize).copied().collect();
                             let mut group: Vec<u32> = Vec::new();
-                            let named = old.contains(&gone);
+                            let named = old.contains(&gone) && !skinned;
                             for id in old {
                                 let id = fix(id);
                                 if !named || !group.contains(&id) {
@@ -1458,21 +1512,6 @@ impl Model {
                         }
                         indices.extend(g.matrix_indices.iter().skip(at).map(|id| fix(*id)));
                         g.matrix_indices = indices;
-                        if let Some(b) = g.skin.as_mut() {
-                            let wide = version >= 1400;
-                            let n = b.len() / if wide { 2 } else { 1 } / 8;
-                            for v in 0..n {
-                                for k in 0..4 {
-                                    let i = v * 8 + k;
-                                    if wide {
-                                        let id = u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32;
-                                        b[i * 2..i * 2 + 2].copy_from_slice(&(fix(id).min(0xFFFF) as u16).to_le_bytes());
-                                    } else {
-                                        b[i] = fix(b[i] as u32).min(0xFF) as u8;
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
                 Chunk::Other { tag, data } if tag == b"BPOS" => {

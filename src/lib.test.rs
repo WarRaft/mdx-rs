@@ -298,3 +298,73 @@ fn the_games_node_chunks_read_as_items() {
     eprintln!("{chunks} chunks of nodes kept as bytes; unread: {bad:?}");
     assert!(bad.is_empty());
 }
+
+/// Reforged's skin (`SKIN`) read as node ids or as indices into the
+/// geoset's matrices (`MATS`): which agrees with each vertex's matrix
+/// group (its bones by node id), on the storage's HD models (CASC_GAME).
+#[test]
+#[ignore]
+fn reforged_skin_names_nodes() {
+    let Some(game) = std::env::var_os("CASC_GAME") else { return };
+    let s = casc_rs::Storage::open(std::path::Path::new(&game)).unwrap();
+    let (mut models, mut vertices, mut as_ids, mut as_indices, mut both, mut out_of_mats) = (0, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut geosets, mut not_same) = (0, 0);
+    let mut differ = Vec::new();
+    for entry in &s.entries {
+        let lower = entry.name.to_ascii_lowercase();
+        if !lower.ends_with(".mdx") || !lower.contains("_hd.w3mod") || !s.has(&entry.name) {
+            continue;
+        }
+        let Ok(bytes) = s.read(&entry.name) else { continue };
+        let Ok(m) = crate::parse(&bytes) else { continue };
+        let version = m.version();
+        let mut counted = false;
+        for g in m.geosets() {
+            let Some(skin) = g.skin_raw(version) else { continue };
+            if skin.len() != g.vertices.len() || g.matrix_groups.is_empty() {
+                continue;
+            }
+            counted = true;
+            geosets += 1;
+            // Read as node ids, some bone not the one it is.
+            not_same += skin.iter().any(|e| (0..4).any(|k| e[4 + k] > 0 && g.matrix_indices.get(e[k] as usize) != Some(&(e[k] as u32)))) as usize;
+            let mut starts = Vec::new();
+            let mut at = 0usize;
+            for size in &g.matrix_groups {
+                starts.push((at, *size as usize));
+                at += *size as usize;
+            }
+            for (v, e) in skin.iter().enumerate() {
+                let (from, size) = starts.get(g.vertex_groups.get(v).copied().unwrap_or(0) as usize).copied().unwrap_or((0, 0));
+                let mut group: Vec<u32> = g.matrix_indices.get(from..from + size).unwrap_or(&[]).to_vec();
+                group.sort_unstable();
+                let used: Vec<u32> = (0..4).filter(|k| e[4 + k] > 0).map(|k| e[k] as u32).collect();
+                let mut ids = used.clone();
+                ids.sort_unstable();
+                ids.dedup();
+                let mut idx: Vec<u32> = used.iter().filter_map(|i| g.matrix_indices.get(*i as usize).copied()).collect();
+                if idx.len() < used.len() {
+                    out_of_mats += 1;
+                }
+                idx.sort_unstable();
+                idx.dedup();
+                let mut grp = group.clone();
+                grp.dedup();
+                vertices += 1;
+                let (a, b) = (ids == grp, idx == grp);
+                as_ids += a as u64;
+                as_indices += b as u64;
+                both += (a && b) as u64;
+                if a != b && differ.len() < 5 {
+                    differ.push(format!("{} v{v}: skin {used:?}, group {grp:?}, through MATS {idx:?}", entry.name));
+                }
+            }
+        }
+        models += counted as usize;
+    }
+    eprintln!("{geosets} skinned geosets, {not_same} of them with a bone read wrongly as a node id");
+    eprintln!("{models} models, {vertices} vertices: the skin's bones as node ids agree with the matrix group {as_ids}, as indices into MATS {as_indices}, both {both}; indices past MATS {out_of_mats}");
+    for d in &differ {
+        eprintln!("  {d}");
+    }
+}

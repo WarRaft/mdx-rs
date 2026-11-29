@@ -97,9 +97,22 @@ none), `SetParent` (none: at the top; a node never under itself),
 those a node moves) given to bones or helpers: their matrix group the
 one of exactly those (found, or added), the groups no vertex has any
 longer taken out and the rest renumbered (256 at most); a Reforged
-geoset's skin (`SKIN`: node ids and weights, a byte each up to 1300,
-two from 1400) set too, 4 bones at most, the weights given (or the
+geoset's skin set too, 4 bones at most, the weights given (or the
 same) shared out of 255.
+
+A Reforged geoset's skin (`SKIN`, a byte each up to 1300, two from
+1400): each vertex's four bones and weights, each bone a place in the
+geoset's matrices (`MATS`), not a node id. Checked on the storage's
+4954 HD models (`lib.test.rs`, `CASC_GAME`): no bone past the matrices,
+and wherever reading it as a node id agrees with the vertex's matrix
+group, reading it through `MATS` does too (and more often).
+`Geoset::skin_of` gives the bones as node ids (through `MATS`),
+`skin_raw` as the file has them; `set_skin_nodes` writes node ids as
+places (one the matrices haven't added: a group of its own). `Rig`,
+`ImportGeoset` read the skin by node before the matrices change and
+write it again after; `DeleteNode` leaves a skinned geoset's matrices
+where they are (its heir in its place). On the HD unit models: a vertex
+rigged, a bone deleted, every other vertex's bones as they were.
 
 Imports from another model of the same version (Retera's
 `ImportPanel`): `ImportGeoset` takes a geoset with a material of its

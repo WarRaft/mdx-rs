@@ -576,3 +576,82 @@ fn the_games_models_with_a_node_deleted() {
     }
     eprintln!("{done} models with a node deleted, {refused} refused");
 }
+
+#[test]
+fn a_skin_names_places_in_the_matrices() {
+    // Bones Root 0, A 1, B 2; the geoset's matrices [2, 1]: its skin's
+    // 0 is B, 1 is A.
+    let mut m = quad();
+    apply(&mut m, &Op::AddBone { name: "A".into(), parent: Some("Root".into()), pivot: [1.0, 0.0, 0.0] }).unwrap();
+    apply(&mut m, &Op::AddBone { name: "B".into(), parent: Some("A".into()), pivot: [2.0, 0.0, 0.0] }).unwrap();
+    let version = 1000;
+    let g = &mut items_mut!(m, Geosets).unwrap()[0];
+    g.matrix_groups = vec![1, 1];
+    g.matrix_indices = vec![2, 1];
+    g.vertex_groups = vec![0, 0, 0, 1, 1, 1];
+    // Vertices 0-2: place 0 (B); 3-5: place 1 (A).
+    g.skin = Some([[0u8, 0, 0, 0, 255, 0, 0, 0]; 3].into_iter().chain([[1u8, 0, 0, 0, 255, 0, 0, 0]; 3]).flatten().collect());
+    let bones = |m: &Model| m.geosets()[0].skin_of(version).unwrap().iter().map(|e| e[0]).collect::<Vec<_>>();
+    assert_eq!(bones(&m), [2, 2, 2, 1, 1, 1]);
+    // Written by node: places found, or added.
+    let mut g = m.geosets()[0].clone();
+    g.set_skin_nodes(version, &[[1, 0, 0, 0, 255, 0, 0, 0], [0, 0, 0, 0, 255, 0, 0, 0]]);
+    assert_eq!((g.skin_raw(version).unwrap()[0][0], g.skin_raw(version).unwrap()[1][0], g.matrix_indices.clone()), (1, 2, vec![2, 1, 0]));
+    // A deleted (B its child, under Root): B is 1 now; the skin's places
+    // the same, its bones by node B and Root.
+    let mut m2 = m.clone();
+    m2.renumber_nodes(1, 0);
+    assert_eq!(m2.geosets()[0].matrix_indices, [1, 0]);
+    assert_eq!(bones(&m2), [1, 1, 1, 0, 0, 0]);
+}
+
+/// Reforged's HD models (CASC_GAME): a vertex rigged, and a bone deleted
+/// (its vertices its parent's): every other vertex's skin bones (by node)
+/// as they were, renumbered.
+#[test]
+#[ignore]
+fn reforged_skins_kept_through_edits() {
+    let Some(game) = std::env::var_os("CASC_GAME") else { return };
+    let s = casc_rs::Storage::open(std::path::Path::new(&game)).unwrap();
+    let (mut rigged, mut deleted) = (0, 0);
+    for entry in &s.entries {
+        let lower = entry.name.to_ascii_lowercase();
+        if !lower.ends_with(".mdx") || !lower.contains("_hd.w3mod:units") || !s.has(&entry.name) {
+            continue;
+        }
+        let Ok(bytes) = s.read(&entry.name) else { continue };
+        let Ok(m) = crate::parse(&bytes) else { continue };
+        let version = m.version();
+        let Some(gi) = m.geosets().iter().position(|g| g.skin_of(version).is_some_and(|k| k.len() == g.vertices.len() && k.len() > 1)) else { continue };
+        let before = m.geosets()[gi].skin_of(version).unwrap();
+        // Vertex 0 to its own heaviest bone.
+        let id = before[0][0] as u32;
+        let Some(name) = node_ids(&m).iter().find(|n| n.1 == id).map(|n| n.0.clone()) else { continue };
+        let mut a = m.clone();
+        apply(&mut a, &Op::Rig { geoset: gi, vertices: Vertices::Indices(vec![0]), bones: vec![(name, None)] }).unwrap();
+        let after = a.geosets()[gi].skin_of(version).unwrap();
+        for v in 1..before.len() {
+            let w = |e: &[u16; 8]| { let mut x: Vec<(u16, u16)> = (0..4).filter(|k| e[4 + k] > 0).map(|k| (e[k], e[4 + k])).collect(); x.sort(); x };
+            assert_eq!(w(&after[v]), w(&before[v]), "{} rigged: vertex {v}", entry.name);
+        }
+        crate::parse(&a.to_bytes().unwrap()).unwrap();
+        rigged += 1;
+        // A bone with a bone for a parent, deleted.
+        let bones: Vec<(String, u32, u32)> = m.bones().iter().map(|b| (b.node.name.text(), b.node.object_id, b.node.parent_id)).collect();
+        let Some((name, gone, heir)) = bones.iter().find(|b| bones.iter().any(|p| p.1 == b.2)).cloned() else { continue };
+        let mut d = m.clone();
+        apply(&mut d, &Op::DeleteNode { name, rebind: true }).unwrap();
+        let fix = |x: u32| if x == gone { if heir > gone { heir - 1 } else { heir } } else if x > gone { x - 1 } else { x };
+        let after = d.geosets()[gi].skin_of(version).unwrap();
+        for v in 0..before.len() {
+            for k in 0..4 {
+                if before[v][4 + k] > 0 {
+                    assert_eq!(after[v][k] as u32, fix(before[v][k] as u32), "{} deleted: vertex {v}", entry.name);
+                }
+            }
+        }
+        crate::parse(&d.to_bytes().unwrap()).unwrap();
+        deleted += 1;
+    }
+    eprintln!("{rigged} HD unit models rigged, {deleted} with a bone deleted: every other vertex's bones kept");
+}

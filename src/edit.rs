@@ -1357,6 +1357,8 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             } else {
                 Vec::new()
             };
+            // The skin by node, before the matrices change.
+            let before = g.skin_of(version);
             // The matrix group of those bones: found, or added.
             let mut groups = groups_of(g);
             let group = match groups.iter().position(|gr| *gr == chosen) {
@@ -1381,26 +1383,18 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             let kept: Vec<Vec<u32>> = used.iter().map(|i| groups[*i].clone()).collect();
             g.matrix_groups = kept.iter().map(|gr| gr.len() as u32).collect();
             g.matrix_indices = kept.into_iter().flatten().collect();
-            if skin {
-                let wide = version >= 1400;
-                let b = g.skin.as_mut().expect("skin");
-                let width = if wide { 2 } else { 1 };
-                b.resize(g.vertices.len() * 8 * width, 0);
+            if let Some(mut entries) = before {
+                // By node, written as places in the matrices made now.
+                entries.resize(g.vertices.len(), [0; 8]);
                 for &v in &picked {
                     let mut entry = [0u16; 8];
                     for (k, id) in chosen.iter().enumerate() {
                         entry[k] = *id as u16;
                         entry[4 + k] = weights[k];
                     }
-                    for (k, e) in entry.iter().enumerate() {
-                        let at = (v * 8 + k) * width;
-                        if wide {
-                            b[at..at + 2].copy_from_slice(&e.to_le_bytes());
-                        } else {
-                            b[at] = *e as u8;
-                        }
-                    }
+                    entries[v] = entry;
                 }
+                g.set_skin_nodes(version, &entries);
             }
             let names: Vec<&str> = bones.iter().map(|b| b.0.as_str()).collect();
             Ok(format!("geoset {geoset}: {} vertices given to {}{}; {} matrix groups", picked.len(), names.join(", "), if skin { format!(" (skin weights {weights:?})") } else { String::new() }, g.matrix_groups.len()))
@@ -1482,6 +1476,8 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
                     }
                 }
             }
+            // Its skin by their node ids, before the matrices change.
+            let theirs_skin = g.skin_of(version);
             // Its matrix groups and skin by this model's ids; groups made
             // the same by it (one bone) merged.
             let mut groups: Vec<Vec<u32>> = Vec::new();
@@ -1500,16 +1496,9 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             g.matrix_groups = groups.iter().map(|x| x.len() as u32).collect();
             g.matrix_indices = groups.into_iter().flatten().collect();
-            if let Some(skin) = g.skin_of(version) {
-                let wide = version >= 1400;
-                let mut out = Vec::new();
-                for e in skin {
-                    for k in 0..8 {
-                        let v = if k < 4 && e[4 + k] > 0 { map.get(&(e[k] as u32)).copied().unwrap_or(0) as u16 } else { e[k] };
-                        if wide { out.extend(v.to_le_bytes()) } else { out.push(v as u8) }
-                    }
-                }
-                g.skin = Some(out);
+            if let Some(skin) = theirs_skin {
+                let ours: Vec<[u16; 8]> = skin.iter().map(|e| std::array::from_fn(|k| if k < 4 && e[4 + k] > 0 { map.get(&(e[k] as u32)).copied().unwrap_or(0) as u16 } else { e[k] })).collect();
+                g.set_skin_nodes(version, &ours);
             }
             // Its material, a new one: its textures here.
             let mat = from.materials().get(g.material_id as usize).ok_or(format!("the other model's geoset has material {}, which it hasn't", g.material_id))?.clone();
