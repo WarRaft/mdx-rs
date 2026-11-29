@@ -60,7 +60,17 @@ hasn't one; a rotation given as Euler degrees about X, Y, then Z, or a
 quaternion; a Hermite or Bezier key without tangents gets its value's),
 `DeleteKey`, `SetTrack` (interpolation: a Hermite or Bezier track's
 keys get tangents, a linear one's lose them; the global sequence),
-`DeleteTrack`.
+`DeleteTrack`. The skeleton: `AddBone` (its object id the next after
+every node and pivot, those of the chunks kept as bytes too; its pivot
+at that id; `BONE` and `PIVT` made in their places when the model has
+none), `SetParent` (none: at the top; a node never under itself),
+`SetPivot`. `Rig`: a geoset's vertices (all, by index, in a box, or
+those a node moves) given to bones or helpers: their matrix group the
+one of exactly those (found, or added), the groups no vertex has any
+longer taken out and the rest renumbered (256 at most); a Reforged
+geoset's skin (`SKIN`: node ids and weights, a byte each up to 1300,
+two from 1400) set too, 4 bones at most, the weights given (or the
+same) shared out of 255.
 
 `mdl::semantic_tokens`: MDL's highlighting, line by line: a line's first
 word a section or key block when the line opens one (`Geoset {`,

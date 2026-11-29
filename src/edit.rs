@@ -30,6 +30,14 @@
 //!   kept in frame order) or deleted; a track's interpolation (a Hermite
 //!   or Bezier one's keys given tangents, their values, when they had
 //!   none; dropped for linear) and global sequence;
+//! - `AddBone`, `SetParent`, `SetPivot`: a bone added (its object id
+//!   the next, its pivot after the others', `DrawBoneAction`), a node put
+//!   under another or at the top (`SetParentAction`, no loops), a node's
+//!   pivot moved;
+//! - `Rig`: a geoset's vertices (all, by index, in a box, or those of a
+//!   bone) given to bones (`RigAction`): their matrix group the one of
+//!   those bones (found or added; those no vertex has any longer taken
+//!   out), and in Reforged's skin (`SKIN`) the bones and weights;
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -62,6 +70,104 @@ pub enum Op {
     /// `global_sequence`: an index, or -1 for none.
     SetTrack { node: String, track: TrackKind, interpolation: Option<u32>, global_sequence: Option<i32> },
     DeleteTrack { node: String, track: TrackKind },
+    AddBone { name: String, parent: Option<String>, pivot: [f32; 3] },
+    SetParent { node: String, parent: Option<String> },
+    SetPivot { node: String, pivot: [f32; 3] },
+    /// `bones` by name (bones or helpers), each with its weight (Reforged's
+    /// skin: 4 at most; the weights shared out of 255, the same each when
+    /// not given; a classic model's matrix groups have no weights).
+    Rig { geoset: usize, vertices: Vertices, bones: Vec<(String, Option<f32>)> },
+}
+
+/// Every node's (name, object id, parent id), in the chunks' order.
+fn node_ids(m: &Model) -> Vec<(String, u32, u32)> {
+    let mut out = Vec::new();
+    let mut add = |n: &Node| out.push((n.name.text(), n.object_id, n.parent_id));
+    m.bones().iter().for_each(|b| add(&b.node));
+    m.helpers().iter().for_each(&mut add);
+    m.lights().iter().for_each(|l| add(&l.node));
+    m.emitters2().iter().for_each(|e| add(&e.node));
+    m.ribbons().iter().for_each(|r| add(&r.node));
+    out
+}
+
+/// The chunks' order in a file (`BONE` goes before the first of those
+/// after it).
+const ORDER: [&[u8; 4]; 23] = [b"VERS", b"MODL", b"SEQS", b"GLBS", b"MTLS", b"TXAN", b"TEXS", b"GEOS", b"GEOA", b"BONE", b"LITE", b"HELP", b"ATCH", b"PIVT", b"PREM", b"PRE2", b"CORN", b"RIBB", b"CAMS", b"EVTS", b"CLID", b"FAFX", b"BPOS"];
+
+fn chunk_tag(c: &Chunk) -> [u8; 4] {
+    *match c {
+        Chunk::Version(_) => b"VERS",
+        Chunk::Info(_) => b"MODL",
+        Chunk::Sequences(_) => b"SEQS",
+        Chunk::GlobalSequences(_) => b"GLBS",
+        Chunk::Materials(_) => b"MTLS",
+        Chunk::Textures(_) => b"TEXS",
+        Chunk::Geosets(_) => b"GEOS",
+        Chunk::Pivots(_) => b"PIVT",
+        Chunk::GeosetAnimations(_) => b"GEOA",
+        Chunk::Bones(_) => b"BONE",
+        Chunk::Helpers(_) => b"HELP",
+        Chunk::Emitters2(_) => b"PRE2",
+        Chunk::Lights(_) => b"LITE",
+        Chunk::Ribbons(_) => b"RIBB",
+        Chunk::Other { tag, .. } => tag,
+    }
+}
+
+/// Where a new chunk `tag` goes: before the first chunk that comes after
+/// it, else at the end.
+fn place_of(m: &Model, tag: &[u8; 4]) -> usize {
+    let rank = |t: &[u8; 4]| ORDER.iter().position(|o| *o == t).unwrap_or(ORDER.len());
+    m.chunks.iter().position(|c| rank(&chunk_tag(c)) > rank(tag)).unwrap_or(m.chunks.len())
+}
+
+/// The vertices `which` picks of `g`, or why not.
+fn pick(g: &crate::Geoset, which: &Vertices, ids: &[(String, u32, u32)]) -> Result<Vec<usize>, String> {
+    let n = g.vertices.len();
+    Ok(match which {
+        Vertices::All => (0..n).collect(),
+        Vertices::Indices(v) => {
+            if let Some(bad) = v.iter().find(|i| **i >= n) {
+                return Err(format!("no vertex {bad}: the geoset has {n}"));
+            }
+            let mut v = v.clone();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        Vertices::Box { min, max } => (0..n).filter(|&i| (0..3).all(|k| g.vertices[i][k] >= min[k] && g.vertices[i][k] <= max[k])).collect(),
+        Vertices::Of(name) => {
+            let id = ids.iter().find(|n| n.0 == *name).ok_or(format!("no node named {name:?}"))?.1;
+            let groups = groups_of(g);
+            (0..n).filter(|&i| groups.get(g.vertex_groups.get(i).copied().unwrap_or(0) as usize).is_some_and(|gr| gr.contains(&id))).collect()
+        }
+    })
+}
+
+/// A geoset's matrix groups, each its nodes' ids.
+fn groups_of(g: &crate::Geoset) -> Vec<Vec<u32>> {
+    let mut at = 0;
+    g.matrix_groups
+        .iter()
+        .map(|size| {
+            let end = (at + *size as usize).min(g.matrix_indices.len());
+            let group = g.matrix_indices[at..end].to_vec();
+            at = end;
+            group
+        })
+        .collect()
+}
+
+/// Which of a geoset's vertices.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Vertices {
+    All,
+    Indices(Vec<usize>),
+    /// Those inside the box, its edges too.
+    Box { min: [f32; 3], max: [f32; 3] },
+    /// Those that a node (by name) moves.
+    Of(String),
 }
 
 /// A node's track.
@@ -516,6 +622,161 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
                 return Err(format!("{node:?} has no {} keys", track.name()));
             }
             Ok(format!("{node:?}: its {} keys deleted", track.name()))
+        }
+        Op::AddBone { name, parent, pivot } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let ids = node_ids(m);
+            if ids.iter().any(|n| n.0 == *name) {
+                return Err(format!("a node is named {name:?} already"));
+            }
+            let parent_id = match parent {
+                Some(p) => ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1,
+                None => u32::MAX,
+            };
+            // The next id: after the pivots (one a node, those kept as bytes
+            // too) and every node read.
+            let pivots = m.pivots().len() as u32;
+            let id = ids.iter().map(|n| n.1 + 1).max().unwrap_or(0).max(pivots);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Pivots(_))) {
+                let at = place_of(m, b"PIVT");
+                m.chunks.insert(at, Chunk::Pivots(Vec::new()));
+            }
+            let p = items_mut!(m, Pivots).expect("made");
+            p.resize(id as usize, [0.0; 3]);
+            p.push(*pivot);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Bones(_))) {
+                let at = place_of(m, b"BONE");
+                m.chunks.insert(at, Chunk::Bones(Vec::new()));
+            }
+            let node = Node { name: Fixed::new(name, 80), object_id: id, parent_id, flags: 0x100, tracks: Vec::new() };
+            items_mut!(m, Bones).expect("made").push(crate::Bone { node, geoset_id: u32::MAX, geoset_animation_id: u32::MAX });
+            Ok(format!("bone {name:?} added: object id {id}, pivot {pivot:?}{}", parent.as_ref().map(|p| format!(", under {p:?}")).unwrap_or_default()))
+        }
+        Op::SetParent { node, parent } => {
+            let ids = node_ids(m);
+            let me = ids.iter().find(|n| n.0 == *node).ok_or(format!("no node named {node:?}"))?.1;
+            let parent_id = match parent {
+                None => u32::MAX,
+                Some(p) => {
+                    let pid = ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1;
+                    // Not under itself, nor under what's under it.
+                    let mut at = pid;
+                    for _ in 0..=ids.len() {
+                        if at == me {
+                            return Err(format!("{p:?} is {node:?} or under it: a node can't be under itself"));
+                        }
+                        match ids.iter().find(|n| n.1 == at) {
+                            Some(n) if n.2 != u32::MAX => at = n.2,
+                            _ => break,
+                        }
+                    }
+                    pid
+                }
+            };
+            node_named(m, node)?.parent_id = parent_id;
+            Ok(match parent {
+                Some(p) => format!("{node:?} is under {p:?}"),
+                None => format!("{node:?} is at the top"),
+            })
+        }
+        Op::SetPivot { node, pivot } => {
+            let id = node_named(m, node)?.object_id as usize;
+            let p = items_mut!(m, Pivots).filter(|p| id < p.len()).ok_or(format!("{node:?} has no pivot (object id {id})"))?;
+            p[id] = *pivot;
+            Ok(format!("{node:?}'s pivot: {pivot:?}"))
+        }
+        Op::Rig { geoset, vertices, bones } => {
+            if bones.is_empty() {
+                return Err("no bones to give the vertices".into());
+            }
+            let ids = node_ids(m);
+            let helpers = m.bones().len() + m.helpers().len();
+            let mut chosen = Vec::new();
+            for (name, _) in bones {
+                let at = ids.iter().position(|n| n.0 == *name).ok_or(format!("no bone named {name:?}"))?;
+                if at >= helpers {
+                    return Err(format!("{name:?} isn't a bone or a helper: vertices go with those"));
+                }
+                if chosen.contains(&ids[at].1) {
+                    return Err(format!("{name:?} given twice"));
+                }
+                chosen.push(ids[at].1);
+            }
+            let version = m.version();
+            let geosets = items_mut!(m, Geosets).ok_or("the model has no geosets")?;
+            let n = geosets.len();
+            let g = geosets.get_mut(*geoset).ok_or(format!("no geoset {geoset}: there are {n}"))?;
+            let picked = pick(g, vertices, &ids)?;
+            if picked.is_empty() {
+                return Err("no vertex picked".into());
+            }
+            // Reforged's skin: four bones at most, weights out of 255.
+            let skin = g.skin.is_some();
+            let weights: Vec<u16> = if skin {
+                if bones.len() > 4 {
+                    return Err(format!("{} bones: a vertex has 4 at most", bones.len()));
+                }
+                let given: Vec<f32> = bones.iter().map(|b| b.1.unwrap_or(1.0)).collect();
+                if given.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
+                    return Err("a weight: a number above 0".into());
+                }
+                let sum: f32 = given.iter().sum();
+                let mut w: Vec<u16> = given.iter().map(|x| (x / sum * 255.0).floor() as u16).collect();
+                let short = 255 - w.iter().sum::<u16>();
+                w[0] += short;
+                w
+            } else {
+                Vec::new()
+            };
+            // The matrix group of those bones: found, or added.
+            let mut groups = groups_of(g);
+            let group = match groups.iter().position(|gr| *gr == chosen) {
+                Some(i) => i,
+                None => {
+                    groups.push(chosen.clone());
+                    groups.len() - 1
+                }
+            };
+            g.vertex_groups.resize(g.vertices.len(), 0);
+            let is_picked = |v: usize| picked.binary_search(&v).is_ok();
+            // The groups vertices have now: the others' and this one; those
+            // no vertex has any longer out, the rest renumbered.
+            let used: std::collections::BTreeSet<usize> = g.vertex_groups.iter().enumerate().filter(|(v, _)| !is_picked(*v)).map(|(_, gr)| *gr as usize).chain([group]).collect();
+            if used.len() > 256 {
+                return Err("more than 256 matrix groups in the geoset".into());
+            }
+            let renumber: std::collections::HashMap<usize, usize> = used.iter().enumerate().map(|(new, old)| (*old, new)).collect();
+            for (v, gr) in g.vertex_groups.iter_mut().enumerate() {
+                *gr = if is_picked(v) { renumber[&group] } else { renumber[&(*gr as usize)] } as u8;
+            }
+            let kept: Vec<Vec<u32>> = used.iter().map(|i| groups[*i].clone()).collect();
+            g.matrix_groups = kept.iter().map(|gr| gr.len() as u32).collect();
+            g.matrix_indices = kept.into_iter().flatten().collect();
+            if skin {
+                let wide = version >= 1400;
+                let b = g.skin.as_mut().expect("skin");
+                let width = if wide { 2 } else { 1 };
+                b.resize(g.vertices.len() * 8 * width, 0);
+                for &v in &picked {
+                    let mut entry = [0u16; 8];
+                    for (k, id) in chosen.iter().enumerate() {
+                        entry[k] = *id as u16;
+                        entry[4 + k] = weights[k];
+                    }
+                    for (k, e) in entry.iter().enumerate() {
+                        let at = (v * 8 + k) * width;
+                        if wide {
+                            b[at..at + 2].copy_from_slice(&e.to_le_bytes());
+                        } else {
+                            b[at] = *e as u8;
+                        }
+                    }
+                }
+            }
+            let names: Vec<&str> = bones.iter().map(|b| b.0.as_str()).collect();
+            Ok(format!("geoset {geoset}: {} vertices given to {}{}; {} matrix groups", picked.len(), names.join(", "), if skin { format!(" (skin weights {weights:?})") } else { String::new() }, g.matrix_groups.len()))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

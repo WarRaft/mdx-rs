@@ -119,3 +119,47 @@ fn keys_set_and_deleted() {
     let text = crate::mdl::to_mdl(&m).unwrap();
     assert_eq!(crate::mdl::parse(text.as_bytes()).unwrap().bones(), m.bones());
 }
+
+#[test]
+fn bones_added_and_vertices_rigged() {
+    let mut m = model(800);
+    m.chunks.retain(|c| !matches!(c, Chunk::Other { .. }));
+    apply(&mut m, &Op::AddBone { name: "Arm".into(), parent: Some("Root".into()), pivot: [128.0, 0.0, 0.0] }).unwrap();
+    apply(&mut m, &Op::AddBone { name: "Hand".into(), parent: Some("Arm".into()), pivot: [160.0, 0.0, 0.0] }).unwrap();
+    assert_eq!(m.bones().iter().map(|b| (b.node.name.text(), b.node.object_id, b.node.parent_id)).collect::<Vec<_>>(), [("Root".to_string(), 0, u32::MAX), ("Arm".into(), 1, 0), ("Hand".into(), 2, 1)]);
+    assert_eq!(m.pivots()[2], [160.0, 0.0, 0.0]);
+    assert!(apply(&mut m, &Op::AddBone { name: "Arm".into(), parent: None, pivot: [0.0; 3] }).is_err());
+    // No loops.
+    assert!(apply(&mut m, &Op::SetParent { node: "Root".into(), parent: Some("Hand".into()) }).is_err());
+    apply(&mut m, &Op::SetPivot { node: "Hand".into(), pivot: [150.0, 0.0, 0.0] }).unwrap();
+    assert_eq!(m.pivots()[2], [150.0, 0.0, 0.0]);
+    // The vertex at x 128 to Arm: a group of its own; then to Arm and
+    // Hand; then the others too, and Root's group gone.
+    let box_ = Vertices::Box { min: [100.0, -1.0, -1.0], max: [200.0, 1.0, 1.0] };
+    apply(&mut m, &Op::Rig { geoset: 0, vertices: box_.clone(), bones: vec![("Arm".into(), None)] }).unwrap();
+    let g = &m.geosets()[0];
+    assert_eq!((g.vertex_groups.clone(), g.matrix_groups.clone(), g.matrix_indices.clone()), (vec![0, 1, 0], vec![1, 1], vec![0, 1]));
+    apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::Of("Arm".into()), bones: vec![("Arm".into(), None), ("Hand".into(), None)] }).unwrap();
+    let g = &m.geosets()[0];
+    assert_eq!((g.vertex_groups.clone(), g.matrix_groups.clone(), g.matrix_indices.clone()), (vec![0, 1, 0], vec![1, 2], vec![0, 1, 2]));
+    apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::Indices(vec![0, 2]), bones: vec![("Arm".into(), None), ("Hand".into(), None)] }).unwrap();
+    let g = &m.geosets()[0];
+    assert_eq!((g.vertex_groups.clone(), g.matrix_groups.clone(), g.matrix_indices.clone()), (vec![0, 0, 0], vec![2], vec![1, 2]));
+    assert!(apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::Indices(vec![9]), bones: vec![("Arm".into(), None)] }).is_err());
+    // Writes and reads back, through MDL too.
+    let bytes = m.to_bytes().unwrap();
+    assert_eq!(crate::parse(&bytes).unwrap(), m);
+    let back = crate::mdl::parse(crate::mdl::to_mdl(&m).unwrap().as_bytes()).unwrap();
+    assert_eq!((back.bones(), back.pivots(), back.geosets()), (m.bones(), m.pivots(), m.geosets()));
+}
+
+#[test]
+fn reforged_skin_rigged_with_weights() {
+    let mut m = model(1100);
+    m.chunks.retain(|c| !matches!(c, Chunk::Other { .. }));
+    apply(&mut m, &Op::AddBone { name: "Arm".into(), parent: None, pivot: [0.0; 3] }).unwrap();
+    apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::Indices(vec![1]), bones: vec![("Root".into(), Some(1.0)), ("Arm".into(), Some(3.0))] }).unwrap();
+    let skin = m.geosets()[0].skin_of(1100).unwrap();
+    assert_eq!(skin[1], [0, 1, 0, 0, 64, 191, 0, 0]);
+    assert!(apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::All, bones: (0..5).map(|i| (format!("B{i}"), None)).collect() }).is_err());
+}
