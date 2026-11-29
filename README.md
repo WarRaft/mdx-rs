@@ -174,6 +174,11 @@ them, `set_attachments` writes them, byte for byte as the game's):
 `SetAttachment` (renamed, the model on it, its parent, its pivot),
 `AddAttachment` (under a node at a point; its ids the next).
 
+Cameras (`CAMS`, kept as bytes; `Model::camera_bytes` and
+`set_camera_bytes`, byte for byte as the game's): `SetCamera` (its name,
+position, target, field of view, near, far; its tracks kept),
+`AddCamera` (as another or anew), `DeleteCamera`.
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

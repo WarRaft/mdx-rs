@@ -250,6 +250,23 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             pivot: point(o, "pivot")?,
         },
         "add_attachment" => Op::AddAttachment { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), path: string(o, "path")?.unwrap_or_default() },
+        "set_camera" => {
+            let n = |k: &str| number(o, k).map(|n| n.map(|n| n as f32));
+            Op::SetCamera { name: string(o, "name")?.ok_or("`name` is needed")?, rename: string(o, "rename")?, position: point(o, "position")?, target: point(o, "target")?, field_of_view: n("field_of_view")?, near: n("near")?, far: n("far")? }
+        }
+        "add_camera" => {
+            let n = |k: &str, d: f32| number(o, k).map(|n| n.map_or(d, |n| n as f32));
+            Op::AddCamera {
+                name: string(o, "name")?.ok_or("`name` is needed")?,
+                like: string(o, "like")?,
+                position: point(o, "position")?.unwrap_or([200.0, 0.0, 100.0]),
+                target: point(o, "target")?.unwrap_or([0.0, 0.0, 50.0]),
+                field_of_view: n("field_of_view", 0.7853982)?,
+                near: n("near", 16.0)?,
+                far: n("far", 2000.0)?,
+            }
+        }
+        "delete_camera" => Op::DeleteCamera { name: string(o, "name")?.ok_or("`name` is needed")? },
         "add_light" => Op::AddLight { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_ribbon" => Op::AddRibbon { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
         "add_emitter" => Op::AddEmitter { name: string(o, "name")?.ok_or("`name` is needed")?, parent: string(o, "parent")?, pivot: point(o, "pivot")?.unwrap_or([0.0; 3]), like: string(o, "like")? },
@@ -333,7 +350,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track, set_light, add_light, set_attachment, add_attachment, set_camera, add_camera, delete_camera")),
     })
 }
 

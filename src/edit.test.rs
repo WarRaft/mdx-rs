@@ -464,3 +464,21 @@ fn attachments_added_and_set() {
     let text = crate::mdl::to_mdl(&m).unwrap();
     assert!(text.contains("Attachment \"Hand Left Ref\"") && text.contains("Sword.mdx"), "{text}");
 }
+
+#[test]
+fn cameras_added_set_and_deleted() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddCamera { name: "Portrait".into(), like: None, position: [100.0, 0.0, 80.0], target: [0.0, 0.0, 60.0], field_of_view: 0.7, near: 8.0, far: 1000.0 }).unwrap();
+    let c = &m.cameras()[0];
+    assert_eq!((c.name.as_str(), c.position, c.target, c.field_of_view, c.near, c.far), ("Portrait", [100.0, 0.0, 80.0], [0.0, 0.0, 60.0], 0.7, 8.0, 1000.0));
+    apply(&mut m, &Op::SetCamera { name: "Portrait".into(), rename: Some("Close".into()), position: Some([50.0, 10.0, 70.0]), target: None, field_of_view: Some(0.5), near: None, far: None }).unwrap();
+    apply(&mut m, &Op::AddCamera { name: "Far".into(), like: Some("Close".into()), position: [0.0; 3], target: [0.0; 3], field_of_view: 0.0, near: 0.0, far: 0.0 }).unwrap();
+    let cs = m.cameras();
+    assert_eq!((cs[0].name.as_str(), cs[0].position, cs[0].field_of_view, cs[1].name.as_str(), cs[1].position), ("Close", [50.0, 10.0, 70.0], 0.5, "Far", [50.0, 10.0, 70.0]));
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap().cameras(), cs);
+    assert!(crate::mdl::to_mdl(&m).unwrap().contains("Camera \"Far\""));
+    assert!(apply(&mut m, &Op::AddCamera { name: "Far".into(), like: None, position: [0.0; 3], target: [0.0; 3], field_of_view: 0.7, near: 1.0, far: 2.0 }).is_err());
+    apply(&mut m, &Op::DeleteCamera { name: "Close".into() }).unwrap();
+    apply(&mut m, &Op::DeleteCamera { name: "Far".into() }).unwrap();
+    assert!(m.cameras().is_empty() && !m.chunks.iter().any(|c| matches!(c, crate::Chunk::Other { tag, .. } if tag == b"CAMS")));
+}

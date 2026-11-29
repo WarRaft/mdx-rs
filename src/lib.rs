@@ -1089,6 +1089,50 @@ impl Model {
         out
     }
 
+    /// Each camera's bytes as the file has them (`CAMS`): its first word
+    /// (its size, a variant in its top byte), the rest (its name,
+    /// position, field of view, far and near, maybe twelve bytes more, its
+    /// target, its tracks).
+    pub fn camera_bytes(&self) -> Vec<(u32, Vec<u8>)> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag: [b'C', b'A', b'M', b'S'], data } = c else { continue };
+            let mut r = Reader::new(data);
+            let _ = (|| -> BinResult<()> {
+                while !r.is_empty() {
+                    let head = r.u32()?;
+                    let size = (head & 0xFF_FFFF) as usize;
+                    out.push((head, r.bytes(size.saturating_sub(4))?.to_vec()));
+                }
+                Ok(())
+            })();
+        }
+        out
+    }
+
+    /// The cameras' bytes set (`CAMS` written, each its size made anew;
+    /// none: the chunk taken out), in the game's files' place.
+    pub fn set_camera_bytes(&mut self, list: &[(u32, Vec<u8>)]) {
+        let mut w = Writer::new();
+        for (head, body) in list {
+            w.u32((head & 0xFF00_0000) | (body.len() as u32 + 4));
+            w.bytes(body);
+        }
+        let data = w.into_bytes();
+        let at = self.chunks.iter().position(|c| matches!(c, Chunk::Other { tag, .. } if tag == b"CAMS"));
+        match (at, list.is_empty()) {
+            (Some(i), true) => {
+                self.chunks.remove(i);
+            }
+            (Some(i), false) => self.chunks[i] = Chunk::Other { tag: *b"CAMS", data },
+            (None, false) => {
+                let i = self.chunks.iter().position(|c| matches!(c, Chunk::Other { tag, .. } if tag == b"EVTS" || tag == b"CLID" || tag == b"FAFX" || tag == b"BPOS")).unwrap_or(self.chunks.len());
+                self.chunks.insert(i, Chunk::Other { tag: *b"CAMS", data });
+            }
+            (None, true) => {}
+        }
+    }
+
     getter!(sequences, Sequences, Sequence);
     getter!(global_sequences, GlobalSequences, u32);
     getter!(materials, Materials, Material);

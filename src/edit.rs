@@ -125,6 +125,11 @@
 //!   Right Ref`), the model on it, its parent, its pivot; a new one under
 //!   a node at a point, its attachment id and object id the next. Its
 //!   visibility track kept as it is.
+//! - `SetCamera`, `AddCamera`, `DeleteCamera`: a camera's (`CAMS`, kept
+//!   as bytes, Retera's; the portrait's): its name, position, target,
+//!   field of view (radians), near and far; its tracks kept. A new one as
+//!   another, or at a place looking at a point; deleted (no node names a
+//!   camera).
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -166,6 +171,9 @@ pub enum Op {
     SetEmitter { name: String, set: Box<EmitterFields> },
     SetRibbon { name: String, set: RibbonFields },
     SetLight { name: String, set: LightFields },
+    SetCamera { name: String, rename: Option<String>, position: Option<[f32; 3]>, target: Option<[f32; 3]>, field_of_view: Option<f32>, near: Option<f32>, far: Option<f32> },
+    AddCamera { name: String, like: Option<String>, position: [f32; 3], target: [f32; 3], field_of_view: f32, near: f32, far: f32 },
+    DeleteCamera { name: String },
     /// `parent`: a node's name, or empty for none.
     SetAttachment { name: String, rename: Option<String>, path: Option<String>, parent: Option<String>, pivot: Option<[f32; 3]> },
     AddAttachment { name: String, parent: Option<String>, pivot: [f32; 3], path: String },
@@ -2316,6 +2324,79 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             p.resize(object as usize, [0.0; 3]);
             p.push(*pivot);
             Ok(format!("attachment point {name:?} added: object id {object}, attachment id {id}"))
+        }
+        Op::SetCamera { name, rename, position, target, field_of_view, near, far } => {
+            let mut list = m.camera_bytes();
+            let named = |b: &[u8]| Fixed(b[..80.min(b.len())].to_vec()).text();
+            let at = list.iter().position(|(_, b)| b.len() >= 116 && named(b) == *name).ok_or(format!("no camera named {name:?}"))?;
+            if let Some(r) = rename {
+                if r.is_empty() || r.len() >= 80 {
+                    return Err(format!("the name {r:?}: 1 to 79 bytes"));
+                }
+                if r != name && list.iter().any(|(_, b)| named(b) == *r) {
+                    return Err(format!("a camera is named {r:?} already"));
+                }
+            }
+            let (head, b) = &mut list[at];
+            let put = |b: &mut Vec<u8>, at: usize, v: &[f32]| {
+                for (i, x) in v.iter().enumerate() {
+                    b[at + i * 4..at + i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+                }
+            };
+            if let Some(r) = rename {
+                b[..80].copy_from_slice(&Fixed::new(r, 80).0);
+            }
+            if let Some(p) = position {
+                put(b, 80, p);
+            }
+            if let Some(f) = field_of_view {
+                put(b, 92, &[*f]);
+            }
+            if let Some(f) = far {
+                put(b, 96, &[*f]);
+            }
+            if let Some(n) = near {
+                put(b, 100, &[*n]);
+            }
+            if let Some(t) = target {
+                let off = if matches!(*head >> 24, 1 | 2) { 116 } else { 104 };
+                if b.len() < off + 12 {
+                    return Err(format!("camera {name:?}: too short to have a target"));
+                }
+                put(b, off, t);
+            }
+            m.set_camera_bytes(&list);
+            Ok(format!("camera {:?} set", rename.as_ref().unwrap_or(name)))
+        }
+        Op::AddCamera { name, like, position, target, field_of_view, near, far } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            let mut list = m.camera_bytes();
+            let named = |b: &[u8]| Fixed(b[..80.min(b.len())].to_vec()).text();
+            if list.iter().any(|(_, b)| named(b) == *name) {
+                return Err(format!("a camera is named {name:?} already"));
+            }
+            let (head, mut body) = match like {
+                Some(l) => list.iter().find(|(_, b)| named(b) == *l).cloned().ok_or(format!("no camera named {l:?}"))?,
+                None => {
+                    let mut b = Fixed::new(name, 80).0;
+                    position.iter().chain([field_of_view, far, near]).chain(target.iter()).for_each(|v| b.extend(v.to_le_bytes()));
+                    (0, b)
+                }
+            };
+            body[..80].copy_from_slice(&Fixed::new(name, 80).0);
+            list.push((head, body));
+            m.set_camera_bytes(&list);
+            Ok(format!("camera {name:?} added{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
+        }
+        Op::DeleteCamera { name } => {
+            let mut list = m.camera_bytes();
+            let named = |b: &[u8]| Fixed(b[..80.min(b.len())].to_vec()).text();
+            let at = list.iter().position(|(_, b)| named(b) == *name).ok_or(format!("no camera named {name:?}"))?;
+            list.remove(at);
+            m.set_camera_bytes(&list);
+            Ok(format!("camera {name:?} deleted"))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
