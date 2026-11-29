@@ -163,3 +163,59 @@ fn reforged_skin_rigged_with_weights() {
     assert_eq!(skin[1], [0, 1, 0, 0, 64, 191, 0, 0]);
     assert!(apply(&mut m, &Op::Rig { geoset: 0, vertices: Vertices::All, bones: (0..5).map(|i| (format!("B{i}"), None)).collect() }).is_err());
 }
+
+fn plain(version: u32) -> Model {
+    let mut m = model(version);
+    m.chunks.retain(|c| !matches!(c, Chunk::Other { .. }));
+    m
+}
+
+#[test]
+fn a_geoset_imported_with_its_bones() {
+    let from = Box::new(plain(800));
+    let mut m = plain(800);
+    apply(&mut m, &Op::RenameNode { name: "Root".into(), to: "Pelvis".into() }).unwrap();
+    // Its bone missing: said, nothing changed.
+    let was = m.clone();
+    let e = apply(&mut m, &Op::ImportGeoset { from: from.clone(), geoset: 0, bones: BoneMatch::ByName { add_missing: false } }).unwrap_err();
+    assert!(e.contains("Root"), "{e}");
+    assert_eq!(m, was);
+    // Added: a bone without keys; the texture the same, so not added; a material of its own.
+    let said = apply(&mut m, &Op::ImportGeoset { from: from.clone(), geoset: 0, bones: BoneMatch::ByName { add_missing: true } }).unwrap();
+    assert!(said.contains("0 texture(s) added") && said.contains("Root"), "{said}");
+    let root = m.bones().iter().find(|b| b.node.name.text() == "Root").unwrap();
+    assert!(root.node.tracks.is_empty());
+    let g = &m.geosets()[1];
+    assert_eq!((g.matrix_indices.clone(), g.material_id, g.sequence_extents.len()), (vec![root.node.object_id], 1, 1));
+    assert_eq!((m.materials().len(), m.textures().len()), (2, 1));
+    // To one bone.
+    apply(&mut m, &Op::ImportGeoset { from, geoset: 0, bones: BoneMatch::To("Pelvis".into()) }).unwrap();
+    assert_eq!(m.geosets()[2].matrix_indices, [0]);
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+    // Another version: no.
+    assert!(apply(&mut m, &Op::ImportGeoset { from: Box::new(plain(900)), geoset: 0, bones: BoneMatch::To("Pelvis".into()) }).is_err());
+}
+
+#[test]
+fn an_animation_imported_after_the_last() {
+    let mut src = plain(800);
+    // Root's translation: 0 at 100, 10 at 300, 20 at 900 (Stand 0-1000 ... a Walk 200-800).
+    apply(&mut src, &Op::DeleteTrack { node: "Root".into(), track: TrackKind::Translation }).unwrap();
+    for (f, z) in [(100, 0.0), (300, 10.0), (900, 20.0)] {
+        apply(&mut src, &Op::SetKey { node: "Root".into(), track: TrackKind::Translation, frame: f, value: vec![0.0, 0.0, z], in_tan: None, out_tan: None }).unwrap();
+    }
+    apply(&mut src, &Op::SetSequence { index: 0, name: Some("Walk".into()), start: Some(200), end: Some(800), move_speed: None, rarity: None, looping: None }).unwrap();
+    let mut m = plain(800);
+    let said = apply(&mut m, &Op::ImportSequence { from: Box::new(src.clone()), sequence: 0, name: None, start: None }).unwrap();
+    assert!(said.contains("1200-1800"), "{said}");
+    let s = &m.sequences()[1];
+    assert_eq!((s.name.text().as_str(), s.start, s.end), ("Walk", 1200, 1800));
+    let Some(NodeTrack::Translation(t)) = m.bones()[0].node.tracks.iter().find(|t| matches!(t, NodeTrack::Translation(_))).cloned() else { panic!() };
+    // The ends' keys made (5 at 200, 18.3 at 800), the one inside moved; the model's own key at 0 kept.
+    let got: Vec<(i32, f32)> = t.keys.iter().map(|k| (k.frame, k.value[2])).collect();
+    assert_eq!(got, [(0, 1.0), (1200, 5.0), (1300, 10.0), (1800, 18.333332)]);
+    assert!(t.keys.iter().all(|k| k.tangents.is_some()), "the track's Hermite: tangents");
+    assert_eq!(m.geosets()[0].sequence_extents.len(), 2);
+    // Its frames overlapping another's: no.
+    assert!(apply(&mut m, &Op::ImportSequence { from: Box::new(src), sequence: 0, name: Some("Walk 2".into()), start: Some(1500) }).is_err());
+}

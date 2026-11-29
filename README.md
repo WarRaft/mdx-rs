@@ -72,6 +72,23 @@ geoset's skin (`SKIN`: node ids and weights, a byte each up to 1300,
 two from 1400) set too, 4 bones at most, the weights given (or the
 same) shared out of 255.
 
+Imports from another model of the same version (Retera's
+`ImportPanel`): `ImportGeoset` takes a geoset with a material of its
+own (its layers' textures found among the model's by path and
+replaceable id, or added; Reforged's slot textures too; a texture
+animation left off, an animated texture refused) and its vertices' bones
+by name (`BoneMatch::ByName`: the missing ones an error, or added with
+their parents, at their pivots, without keys) or all to one bone
+(`BoneMatch::To`); its matrix groups and skin by this model's ids, its
+extents one per animation. `ImportSequence` takes an animation: after
+the model's last (rounded up to a hundred, a hundred on) or at `start`
+(never over another), the translation, rotation and scaling keys of the
+nodes of the same names within it moved there, with keys at its start
+and end where it had none (the value there, linearly between the keys
+about it; a rotation's normalized), the keys this model had there
+replaced; a global sequence's tracks left as they are; the nodes this
+model hasn't named. Neither takes geoset animations (visibility).
+
 `mdl::semantic_tokens`: MDL's highlighting, line by line: a line's first
 word a section or key block when the line opens one (`Geoset {`,
 `Translation 2 {`), else a field (`FilterMode Blend,`), or a flag when

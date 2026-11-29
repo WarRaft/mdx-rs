@@ -38,6 +38,17 @@
 //!   bone) given to bones (`RigAction`): their matrix group the one of
 //!   those bones (found or added; those no vertex has any longer taken
 //!   out), and in Reforged's skin (`SKIN`) the bones and weights;
+//! - `ImportGeoset`, `ImportSequence`: from another model of the same
+//!   version (Retera's `ImportPanel`). A geoset with its material (a new
+//!   one: its layers' textures found among the model's, by path and
+//!   replaceable id, or added), its vertices' bones those of the same
+//!   names (those missing added, under the same names' parents, without
+//!   keys; or every vertex given to one bone); its extents one per
+//!   animation of the model. An animation: its keys of the nodes this
+//!   model has by name (their translation, rotation, scaling, but a global
+//!   sequence's), moved to frames after the model's last (or `start`),
+//!   with keys at its start and end where it had none (the value there),
+//!   so another animation's keys don't run into it;
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -77,6 +88,93 @@ pub enum Op {
     /// skin: 4 at most; the weights shared out of 255, the same each when
     /// not given; a classic model's matrix groups have no weights).
     Rig { geoset: usize, vertices: Vertices, bones: Vec<(String, Option<f32>)> },
+    ImportGeoset { from: Box<Model>, geoset: usize, bones: BoneMatch },
+    /// `name`: the new animation's (default the imported one's).
+    ImportSequence { from: Box<Model>, sequence: usize, name: Option<String>, start: Option<u32> },
+}
+
+/// A layer's texture ids in its `rest` (1100 on: each slot's), by byte
+/// offset; an error when a track animates the texture (`KMTF`).
+fn slot_offsets(l: &crate::Layer, version: u32) -> Result<Vec<usize>, String> {
+    if l.rest.windows(4).any(|w| w == b"KMTF") {
+        return Err("a layer's texture is animated (KMTF): not imported".into());
+    }
+    if version < 1100 {
+        return Ok(Vec::new());
+    }
+    let n = l.textures(version).ok_or("a layer's textures don't read")?.len();
+    // After 24 bytes, the shader and the count: id and slot each.
+    Ok((0..n).map(|i| 32 + i * 8).collect())
+}
+
+/// The texture `t` of `from` in `m`: the same path and replaceable id, or
+/// added.
+fn texture_in(m: &mut Model, t: &crate::Texture, added: &mut usize) -> u32 {
+    if let Some(i) = m.textures().iter().position(|x| x.path == t.path && x.replaceable_id == t.replaceable_id) {
+        return i as u32;
+    }
+    if !m.chunks.iter().any(|c| matches!(c, Chunk::Textures(_))) {
+        let at = place_of(m, b"TEXS");
+        m.chunks.insert(at, Chunk::Textures(Vec::new()));
+    }
+    let v = m.chunks.iter_mut().find_map(|c| if let Chunk::Textures(v) = c { Some(v) } else { None }).expect("made");
+    v.push(t.clone());
+    *added += 1;
+    (v.len() - 1) as u32
+}
+
+/// A track's value at `frame` of the keys `frames` (in order, all of one
+/// animation): a key's, else between the keys about it (linearly), else
+/// the nearest's.
+fn value_at<const N: usize>(keys: &[crate::Key<[f32; N]>], frame: i32) -> Option<[f32; N]> {
+    let after = keys.iter().position(|k| k.frame >= frame);
+    match after {
+        Some(i) if keys[i].frame == frame || i == 0 => Some(keys[i].value),
+        Some(i) => {
+            let (a, b) = (&keys[i - 1], &keys[i]);
+            let t = (frame - a.frame) as f32 / (b.frame - a.frame) as f32;
+            Some(std::array::from_fn(|k| a.value[k] + (b.value[k] - a.value[k]) * t))
+        }
+        None => keys.last().map(|k| k.value),
+    }
+}
+
+/// The keys of `src` within `a..=b`, moved by `shift`, with ones at `a`
+/// and `b` when it had none there, into `dst` (its keys there replaced).
+fn copy_keys<const N: usize>(src: &crate::Track<[f32; N]>, dst: &mut crate::Track<[f32; N]>, a: i32, b: i32, shift: i32, unit: bool) -> usize {
+    let mut keys: Vec<crate::Key<[f32; N]>> = src.keys.iter().filter(|k| k.frame >= a && k.frame <= b).cloned().collect();
+    for end in [a, b] {
+        if !keys.iter().any(|k| k.frame == end) {
+            if let Some(mut v) = value_at(&src.keys, end) {
+                if unit {
+                    let len = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                    if len > 0.0 {
+                        v = v.map(|x| x / len);
+                    }
+                }
+                keys.push(crate::Key { frame: end, value: v, tangents: None });
+            }
+        }
+    }
+    keys.sort_by_key(|k| k.frame);
+    let n = keys.len();
+    dst.keys.retain(|k| k.frame < a + shift || k.frame > b + shift);
+    for k in keys {
+        let tangents = if dst.interpolation >= 2 { Some(k.tangents.unwrap_or((k.value, k.value))) } else { None };
+        dst.keys.push(crate::Key { frame: k.frame + shift, value: k.value, tangents });
+    }
+    dst.keys.sort_by_key(|k| k.frame);
+    n
+}
+
+/// How an imported geoset's vertices find their bones.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoneMatch {
+    /// The bones of the same names; with `add_missing`, those this model
+    /// hasn't added (else an error names them).
+    ByName { add_missing: bool },
+    /// Every vertex to this one.
+    To(String),
 }
 
 /// Every node's (name, object id, parent id), in the chunks' order.
@@ -777,6 +875,241 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             let names: Vec<&str> = bones.iter().map(|b| b.0.as_str()).collect();
             Ok(format!("geoset {geoset}: {} vertices given to {}{}; {} matrix groups", picked.len(), names.join(", "), if skin { format!(" (skin weights {weights:?})") } else { String::new() }, g.matrix_groups.len()))
+        }
+        Op::ImportGeoset { from, geoset, bones } => {
+            let version = m.version();
+            if from.version() != version {
+                return Err(format!("the other model is version {}, this one {version}: the same is needed", from.version()));
+            }
+            let n = from.geosets().len();
+            let mut g = from.geosets().get(*geoset).ok_or(format!("the other model has no geoset {geoset}: it has {n}"))?.clone();
+            // Its bones here: by name (the missing added), or one.
+            let theirs = node_ids(from);
+            let src_groups = groups_of(&g);
+            let mut used: Vec<u32> = src_groups.iter().flatten().copied().collect();
+            if let Some(skin) = g.skin_of(version) {
+                used.extend(skin.iter().flat_map(|e| (0..4).filter(|k| e[4 + k] > 0).map(|k| e[k] as u32)));
+            }
+            used.sort_unstable();
+            used.dedup();
+            let name_of = |id: u32| theirs.iter().find(|n| n.1 == id).map(|n| n.0.clone());
+            let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            let mut added_bones = Vec::new();
+            match bones {
+                BoneMatch::To(name) => {
+                    let ours = node_ids(m);
+                    let at = ours.iter().position(|n| n.0 == *name).ok_or(format!("no bone named {name:?}"))?;
+                    if at >= m.bones().len() + m.helpers().len() {
+                        return Err(format!("{name:?} isn't a bone or a helper"));
+                    }
+                    for id in &used {
+                        map.insert(*id, ours[at].1);
+                    }
+                }
+                BoneMatch::ByName { add_missing } => {
+                    let mut missing = Vec::new();
+                    for id in &used {
+                        let name = name_of(*id).ok_or(format!("the other model's geoset names node {id}, which it hasn't (or keeps as bytes)"))?;
+                        match node_ids(m).iter().find(|n| n.0 == name) {
+                            Some(n) => {
+                                map.insert(*id, n.1);
+                            }
+                            None => missing.push(*id),
+                        }
+                    }
+                    if !missing.is_empty() && !add_missing {
+                        let names: Vec<String> = missing.iter().filter_map(|id| name_of(*id)).collect();
+                        return Err(format!("this model has no {}: add them (add_missing) or give the geoset to one bone", names.join(", ")));
+                    }
+                    // Each missing one with its parents first.
+                    let mut queue = missing.clone();
+                    while let Some(id) = queue.first().copied() {
+                        let Some((name, _, parent)) = theirs.iter().find(|n| n.1 == id).cloned() else { queue.remove(0); continue };
+                        let parent_name = (parent != u32::MAX).then(|| name_of(parent)).flatten();
+                        if let Some(pn) = &parent_name {
+                            if !node_ids(m).iter().any(|n| n.0 == *pn) && !queue.contains(&parent) {
+                                queue.insert(0, parent);
+                                continue;
+                            }
+                            if !node_ids(m).iter().any(|n| n.0 == *pn) {
+                                // Its parent's still to come: after it.
+                                let p = queue.iter().position(|q| *q == parent).expect("queued");
+                                queue.remove(0);
+                                queue.insert(p, id);
+                                continue;
+                            }
+                        }
+                        queue.remove(0);
+                        if node_ids(m).iter().any(|n| n.0 == name) {
+                            continue;
+                        }
+                        let pivot = from.pivots().get(id as usize).copied().unwrap_or([0.0; 3]);
+                        apply_to(m, &Op::AddBone { name: name.clone(), parent: parent_name, pivot })?;
+                        added_bones.push(name);
+                    }
+                    for id in &missing {
+                        let name = name_of(*id).expect("named");
+                        map.insert(*id, node_ids(m).iter().find(|n| n.0 == name).expect("added").1);
+                    }
+                }
+            }
+            // Its matrix groups and skin by this model's ids; groups made
+            // the same by it (one bone) merged.
+            let mut groups: Vec<Vec<u32>> = Vec::new();
+            let mut renumber = Vec::new();
+            for gr in &src_groups {
+                let mut ids: Vec<u32> = gr.iter().map(|id| map[id]).collect();
+                ids.dedup();
+                let i = groups.iter().position(|x| *x == ids).unwrap_or_else(|| {
+                    groups.push(ids);
+                    groups.len() - 1
+                });
+                renumber.push(i as u8);
+            }
+            for v in &mut g.vertex_groups {
+                *v = renumber.get(*v as usize).copied().unwrap_or(0);
+            }
+            g.matrix_groups = groups.iter().map(|x| x.len() as u32).collect();
+            g.matrix_indices = groups.into_iter().flatten().collect();
+            if let Some(skin) = g.skin_of(version) {
+                let wide = version >= 1400;
+                let mut out = Vec::new();
+                for e in skin {
+                    for k in 0..8 {
+                        let v = if k < 4 && e[4 + k] > 0 { map.get(&(e[k] as u32)).copied().unwrap_or(0) as u16 } else { e[k] };
+                        if wide { out.extend(v.to_le_bytes()) } else { out.push(v as u8) }
+                    }
+                }
+                g.skin = Some(out);
+            }
+            // Its material, a new one: its textures here.
+            let mat = from.materials().get(g.material_id as usize).ok_or(format!("the other model's geoset has material {}, which it hasn't", g.material_id))?.clone();
+            let mut mat = mat;
+            let mut textures_added = 0;
+            for l in &mut mat.layers {
+                let offsets = slot_offsets(l, version)?;
+                let t = from.textures().get(l.texture_id as usize).ok_or(format!("the other model has no texture {}", l.texture_id))?;
+                l.texture_id = texture_in(m, t, &mut textures_added);
+                for at in offsets {
+                    let id = u32::from_le_bytes(l.rest[at..at + 4].try_into().expect("4"));
+                    let t = from.textures().get(id as usize).ok_or(format!("the other model has no texture {id}"))?;
+                    let ours = texture_in(m, t, &mut textures_added);
+                    l.rest[at..at + 4].copy_from_slice(&ours.to_le_bytes());
+                }
+                // Its texture animation is the other model's (kept as bytes).
+                l.texture_animation_id = u32::MAX;
+            }
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Materials(_))) {
+                let at = place_of(m, b"MTLS");
+                m.chunks.insert(at, Chunk::Materials(Vec::new()));
+            }
+            let mats = items_mut!(m, Materials).expect("made");
+            mats.push(mat);
+            let material = mats.len() - 1;
+            g.material_id = material as u32;
+            let sequences = m.sequences().len();
+            g.sequence_extents = vec![g.extent; sequences];
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Geosets(_))) {
+                let at = place_of(m, b"GEOS");
+                m.chunks.insert(at, Chunk::Geosets(Vec::new()));
+            }
+            let geosets = items_mut!(m, Geosets).expect("made");
+            geosets.push(g);
+            let index = geosets.len() - 1;
+            Ok(format!(
+                "geoset {geoset} imported as geoset {index}: material {material}, {textures_added} texture(s) added{}; its geoset animation (its visibility) not imported",
+                if added_bones.is_empty() { String::new() } else { format!(", bones added (no keys): {}", added_bones.join(", ")) }
+            ))
+        }
+        Op::ImportSequence { from, sequence, name, start } => {
+            let n = from.sequences().len();
+            let seq = from.sequences().get(*sequence).ok_or(format!("the other model has no animation {sequence}: it has {n}"))?.clone();
+            let last = m.sequences().iter().map(|s| s.end).max();
+            let begin = match start {
+                Some(s) => *s,
+                // After the last, rounded up to a hundred, a hundred on.
+                None => last.map_or(0, |e| (e / 100 + 2) * 100),
+            };
+            let length = seq.end - seq.start;
+            let end = begin.checked_add(length).ok_or("the frames run past the largest")?;
+            if let Some(o) = m.sequences().iter().find(|s| s.start <= end && begin <= s.end) {
+                return Err(format!("frames {begin}-{end} overlap {:?} ({}-{})", o.name.text(), o.start, o.end));
+            }
+            let shift = begin as i32 - seq.start as i32;
+            let (a, b) = (seq.start as i32, seq.end as i32);
+            // Their nodes' tracks by name.
+            let mut theirs: Vec<(String, Vec<NodeTrack>)> = Vec::new();
+            let mut add = |n: &Node| theirs.push((n.name.text(), n.tracks.clone()));
+            from.bones().iter().for_each(|b| add(&b.node));
+            from.helpers().iter().for_each(&mut add);
+            from.lights().iter().for_each(|l| add(&l.node));
+            from.emitters2().iter().for_each(|e| add(&e.node));
+            from.ribbons().iter().for_each(|r| add(&r.node));
+            let (mut keys, mut nodes, mut missing) = (0, 0, Vec::new());
+            let mut ours = nodes_mut(m);
+            for (name, tracks) in &theirs {
+                let Some(node) = ours.iter_mut().find(|n| n.name.text() == *name) else {
+                    if tracks.iter().any(|t| match t {
+                        NodeTrack::Translation(t) | NodeTrack::Scaling(t) => t.global_sequence < 0 && t.keys.iter().any(|k| k.frame >= a && k.frame <= b),
+                        NodeTrack::Rotation(t) => t.global_sequence < 0 && t.keys.iter().any(|k| k.frame >= a && k.frame <= b),
+                    }) {
+                        missing.push(name.clone());
+                    }
+                    continue;
+                };
+                let mut moved = false;
+                for t in tracks {
+                    let kind = match t {
+                        NodeTrack::Translation(_) => TrackKind::Translation,
+                        NodeTrack::Rotation(_) => TrackKind::Rotation,
+                        NodeTrack::Scaling(_) => TrackKind::Scaling,
+                    };
+                    let global = match t {
+                        NodeTrack::Translation(t) | NodeTrack::Scaling(t) => t.global_sequence >= 0 || !t.keys.iter().any(|k| k.frame >= a && k.frame <= b),
+                        NodeTrack::Rotation(t) => t.global_sequence >= 0 || !t.keys.iter().any(|k| k.frame >= a && k.frame <= b),
+                    };
+                    if global {
+                        continue;
+                    }
+                    if !node.tracks.iter().any(|x| kind.of(x)) {
+                        node.tracks.push(match t {
+                            NodeTrack::Translation(t) => NodeTrack::Translation(crate::Track { interpolation: t.interpolation, global_sequence: -1, keys: Vec::new() }),
+                            NodeTrack::Rotation(t) => NodeTrack::Rotation(crate::Track { interpolation: t.interpolation, global_sequence: -1, keys: Vec::new() }),
+                            NodeTrack::Scaling(t) => NodeTrack::Scaling(crate::Track { interpolation: t.interpolation, global_sequence: -1, keys: Vec::new() }),
+                        });
+                    }
+                    let dst = node.tracks.iter_mut().find(|x| kind.of(x)).expect("made");
+                    keys += match (t, dst) {
+                        (NodeTrack::Translation(s), NodeTrack::Translation(d)) | (NodeTrack::Scaling(s), NodeTrack::Scaling(d)) => copy_keys(s, d, a, b, shift, false),
+                        (NodeTrack::Rotation(s), NodeTrack::Rotation(d)) => copy_keys(s, d, a, b, shift, true),
+                        _ => 0,
+                    };
+                    moved = true;
+                }
+                nodes += moved as usize;
+            }
+            let mut new = seq.clone();
+            if let Some(nm) = name {
+                if nm.len() >= 80 {
+                    return Err(format!("the name {nm:?}: 79 bytes at most"));
+                }
+                new.name = Fixed::new(nm, 80);
+            }
+            (new.start, new.end) = (begin, end);
+            let shown = new.name.text();
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Sequences(_))) {
+                let at = place_of(m, b"SEQS");
+                m.chunks.insert(at, Chunk::Sequences(Vec::new()));
+            }
+            items_mut!(m, Sequences).expect("made").push(new);
+            for g in items_mut!(m, Geosets).into_iter().flatten() {
+                let e = g.extent;
+                g.sequence_extents.push(e);
+            }
+            Ok(format!(
+                "animation {shown:?} imported at {begin}-{end}: {keys} keys of {nodes} nodes{}; geosets' visibility not imported",
+                if missing.is_empty() { String::new() } else { format!("; nodes this model hasn't, their keys left out: {}", missing.join(", ")) }
+            ))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
