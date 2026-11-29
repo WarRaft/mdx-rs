@@ -40,6 +40,12 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
+`Model::extras`: the nodes of the chunks kept as bytes, read:
+attachments (`ATCH`: name, path, id), events (`EVTS`: their frames),
+collision shapes (`CLID`: box, plane, sphere, cylinder; corners or
+middle, radius); `Model::cameras` (`CAMS`: position, target, field of
+view, clips).
+
 ## Editing
 
 `edit::apply(model, op)`: one operation, as Retera's Model Studio's

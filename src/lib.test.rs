@@ -254,3 +254,16 @@ fn a_reforged_layers_textures_by_slot_and_a_skin() {
     assert_eq!(g.skin_of(1100).unwrap(), [[0, 1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14, 15]]);
     assert_eq!(g.skin_of(1800).unwrap(), [[0x0100, 0x0302, 0x0504, 0x0706, 0x0908, 0x0b0a, 0x0d0c, 0x0f0e]]);
 }
+
+#[test]
+fn attachments_events_collisions_and_cameras_read() {
+    let mdl = "Version {\n\tFormatVersion 800,\n}\nModel \"X\" {\n\tBlendTime 150,\n}\nBone \"Root\" {\n\tObjectId 0,\n\tGeosetId None,\n\tGeosetAnimId None,\n}\nAttachment \"Hand Right Ref\" {\n\tObjectId 1,\n\tParent 0,\n\tAttachmentID 0,\n}\nEventObject \"SNDxFOOT\" {\n\tObjectId 2,\n\tEventTrack 2 {\n\t\t100,\n\t\t600,\n\t}\n}\nCollisionShape \"Collision\" {\n\tObjectId 3,\n\tSphere,\n\tVertices 1 {\n\t\t{ 0, 0, 50 },\n\t}\n\tBoundsRadius 40,\n}\nPivotPoints 4 {\n\t{ 0, 0, 0 },\n\t{ 10, 0, 60 },\n\t{ 0, 0, 0 },\n\t{ 0, 0, 0 },\n}\nCamera \"Portrait\" {\n\tPosition { 100, 0, 80 },\n\tFieldOfView 0.7853,\n\tFarClip 1000,\n\tNearClip 8,\n\tTarget {\n\t\tPosition { 0, 0, 60 },\n\t}\n}\n";
+    let m = mdl::parse(mdl.as_bytes()).unwrap();
+    let extras = m.extras();
+    assert_eq!(extras.iter().map(|e| e.node.name.text()).collect::<Vec<_>>(), ["Hand Right Ref", "SNDxFOOT", "Collision"]);
+    assert_eq!(extras[0].node.parent_id, 0);
+    assert_eq!(extras[1].kind, ExtraKind::Event { frames: vec![100, 600], global_sequence: -1 });
+    assert_eq!(extras[2].kind, ExtraKind::Collision { shape: 2, vertices: vec![[0.0, 0.0, 50.0]], radius: 40.0 });
+    let c = &m.cameras()[0];
+    assert_eq!((c.name.as_str(), c.position, c.target), ("Portrait", [100.0, 0.0, 80.0], [0.0, 0.0, 60.0]));
+}

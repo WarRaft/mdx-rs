@@ -412,6 +412,39 @@ impl Node {
     }
 }
 
+/// What a node of the chunks kept as bytes is (`ATCH`, `EVTS`, `CLID`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtraKind {
+    /// `ATCH`: where things are attached (its name says where: `Hand
+    /// Right Ref`), a model on it maybe, its id.
+    Attachment { path: String, id: u32 },
+    /// `EVTS`: an event (`SNDxABCD` a sound, `SPNx` a spawned model,
+    /// `UBRx` a splat ...) at its frames.
+    Event { frames: Vec<u32>, global_sequence: i32 },
+    /// `CLID`: a collision shape: 0 box (two corners), 1 plane, 2 sphere
+    /// (its middle, a radius), 3 cylinder (two ends, a radius).
+    Collision { shape: u32, vertices: Vec<[f32; 3]>, radius: f32 },
+}
+
+/// A node of the chunks kept as bytes, read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extra {
+    pub node: Node,
+    pub kind: ExtraKind,
+}
+
+/// `CAMS`: a camera of the model's (a portrait's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Camera {
+    pub name: String,
+    pub position: [f32; 3],
+    /// Radians.
+    pub field_of_view: f32,
+    pub far: f32,
+    pub near: f32,
+    pub target: [f32; 3],
+}
+
 /// `BONE`: a node geosets' vertices are bound to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bone {
@@ -834,6 +867,87 @@ impl Model {
 
     pub fn info(&self) -> Option<&Info> {
         self.chunks.iter().find_map(|c| if let Chunk::Info(i) = c { Some(i) } else { None })
+    }
+
+    /// The attachments, events and collision shapes (chunks kept as
+    /// bytes), as far as they read.
+    pub fn extras(&self) -> Vec<Extra> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag, data } = c else { continue };
+            let mut r = Reader::new(data);
+            let _ = (|| -> BinResult<()> {
+                match tag {
+                    b"ATCH" => {
+                        while !r.is_empty() {
+                            let size = r.u32()? as usize;
+                            let mut a = Reader::new(r.bytes(size.saturating_sub(4))?);
+                            let node = read_node(&mut a)?;
+                            let path = fixed(&mut a, 256)?.text();
+                            let (_, id) = (a.u32()?, a.u32()?);
+                            out.push(Extra { node, kind: ExtraKind::Attachment { path, id } });
+                        }
+                    }
+                    b"EVTS" => {
+                        while !r.is_empty() {
+                            let node = read_node(&mut r)?;
+                            let (mut frames, mut global_sequence) = (Vec::new(), -1);
+                            if r.remaining() >= 4 && &data[r.pos()..r.pos() + 4] == b"KEVT" {
+                                r.bytes(4)?;
+                                let count = r.u32()?;
+                                global_sequence = r.i32()?;
+                                for _ in 0..count {
+                                    frames.push(r.u32()?);
+                                }
+                            }
+                            out.push(Extra { node, kind: ExtraKind::Event { frames, global_sequence } });
+                        }
+                    }
+                    b"CLID" => {
+                        while !r.is_empty() {
+                            let node = read_node(&mut r)?;
+                            let shape = r.u32()?;
+                            let count = if shape == 2 { 1 } else { 2 };
+                            let mut vertices = Vec::new();
+                            for _ in 0..count {
+                                vertices.push([r.f32()?, r.f32()?, r.f32()?]);
+                            }
+                            let radius = if shape == 2 || shape == 3 { r.f32()? } else { 0.0 };
+                            out.push(Extra { node, kind: ExtraKind::Collision { shape, vertices, radius } });
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })();
+        }
+        out
+    }
+
+    /// The model's cameras (`CAMS`), as far as they read.
+    pub fn cameras(&self) -> Vec<Camera> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag: [b'C', b'A', b'M', b'S'], data } = c else { continue };
+            let mut r = Reader::new(data);
+            let _ = (|| -> BinResult<()> {
+                while !r.is_empty() {
+                    let head = r.u32()?;
+                    let (size, variant) = ((head & 0xFF_FFFF) as usize, head >> 24);
+                    let mut c = Reader::new(r.bytes(size.saturating_sub(4))?);
+                    let name = fixed(&mut c, 80)?.text();
+                    let position = [c.f32()?, c.f32()?, c.f32()?];
+                    let (field_of_view, far, near) = (c.f32()?, c.f32()?, c.f32()?);
+                    if matches!(variant, 1 | 2) {
+                        c.bytes(12)?;
+                    }
+                    let target = [c.f32()?, c.f32()?, c.f32()?];
+                    out.push(Camera { name, position, field_of_view, far, near, target });
+                }
+                Ok(())
+            })();
+        }
+        out
     }
 
     getter!(sequences, Sequences, Sequence);
