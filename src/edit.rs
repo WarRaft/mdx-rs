@@ -63,6 +63,12 @@
 //!   the sum of its triangles' (by area), shared across a seam (vertices
 //!   at the same place) by triangles that turn less than `angle` degrees
 //!   from it (`RecalculateNormalsAction2`);
+//! - `TransformVertices`, `DeleteVertices`: picked vertices of a geoset
+//!   moved, turned and scaled about a point (their box's middle when not
+//!   given; normals turned with them: `StaticMeshMoveAction`,
+//!   `...RotateAction`, `...ScaleAction`), or deleted with the triangles
+//!   they're of (`DeleteAction`), the vertices no triangle has any longer
+//!   taken out; the geoset's extent made again;
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -104,6 +110,10 @@ pub enum Op {
     Rig { geoset: usize, vertices: Vertices, bones: Vec<(String, Option<f32>)> },
     ImportGeoset { from: Box<Model>, geoset: usize, bones: BoneMatch },
     SplitGeoset { geoset: usize, vertices: Vertices },
+    /// `rotate`: degrees about X, then Y, then Z; done in the order scale,
+    /// turn (both about `about`), move.
+    TransformVertices { geoset: usize, vertices: Vertices, about: Option<[f32; 3]>, scale: [f32; 3], rotate: [f32; 3], translate: [f32; 3] },
+    DeleteVertices { geoset: usize, vertices: Vertices },
     /// `vertices`: `None` for the whole geoset.
     AddTeamColor { geoset: usize, vertices: Option<Vertices> },
     /// `geoset`: `None` for every one; `faces`: the triangles' winding too.
@@ -111,6 +121,22 @@ pub enum Op {
     RecalculateNormals { geoset: Option<usize>, angle: f32 },
     /// `name`: the new animation's (default the imported one's).
     ImportSequence { from: Box<Model>, sequence: usize, name: Option<String>, start: Option<u32> },
+}
+
+/// The matrix (rows) of Euler angles in degrees: about X, then Y, then Z.
+fn rotation(degrees: [f32; 3]) -> [[f32; 3]; 3] {
+    let [x, y, z] = degrees.map(f32::to_radians);
+    let (sx, cx, sy, cy, sz, cz) = (x.sin(), x.cos(), y.sin(), y.cos(), z.sin(), z.cos());
+    // Rz · Ry · Rx.
+    [
+        [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+        [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+        [-sy, cy * sx, cy * cx],
+    ]
+}
+
+fn turn(r: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
 }
 
 /// A geoset's triangles, each its three vertices; an error when it has
@@ -1329,6 +1355,74 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             Ok(format!("{count} normals made again from the triangles (shared across seams under {angle} degrees){}", if m.version() >= 1100 { "; the tangents left as they were" } else { "" }))
         }
+        Op::TransformVertices { geoset, vertices, about, scale, rotate, translate } => {
+            if scale.iter().any(|k| !k.is_finite() || *k == 0.0) {
+                return Err(format!("the scale {scale:?}: numbers, none 0"));
+            }
+            let ids = node_ids(m);
+            let n = m.geosets().len();
+            let g = items_mut!(m, Geosets).and_then(|v| v.get_mut(*geoset)).ok_or(format!("no geoset {geoset}: there are {n}"))?;
+            let picked = pick(g, vertices, &ids)?;
+            if picked.is_empty() {
+                return Err("no vertex picked".into());
+            }
+            let c = about.unwrap_or_else(|| {
+                let b = bounds(picked.iter().map(|i| g.vertices[*i])).expect("some");
+                std::array::from_fn(|k| (b.min[k] + b.max[k]) / 2.0)
+            });
+            let r = rotation(*rotate);
+            for &i in &picked {
+                let v = g.vertices[i];
+                let local: [f32; 3] = std::array::from_fn(|k| (v[k] - c[k]) * scale[k]);
+                let t = turn(&r, local);
+                g.vertices[i] = std::array::from_fn(|k| t[k] + c[k] + translate[k]);
+                if let Some(nrm) = g.normals.get_mut(i) {
+                    // A normal goes with the inverse of the scale.
+                    let s: [f32; 3] = std::array::from_fn(|k| nrm[k] / scale[k]);
+                    let t = turn(&r, s);
+                    let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                    if l > 0.0 {
+                        *nrm = t.map(|x| x / l);
+                    }
+                }
+            }
+            if let Some(e) = bounds(g.vertices.iter().copied()) {
+                g.extent = e;
+            }
+            let mut did = Vec::new();
+            if *scale != [1.0; 3] {
+                did.push(format!("scaled by {scale:?}"));
+            }
+            if *rotate != [0.0; 3] {
+                did.push(format!("turned by {rotate:?} degrees"));
+            }
+            if *translate != [0.0; 3] {
+                did.push(format!("moved by {translate:?}"));
+            }
+            Ok(format!("geoset {geoset}: {} vertices {} (about {c:?})", picked.len(), if did.is_empty() { "left as they were".to_string() } else { did.join(", ") }))
+        }
+        Op::DeleteVertices { geoset, vertices } => {
+            let version = m.version();
+            let ids = node_ids(m);
+            let n = m.geosets().len();
+            let g = m.geosets().get(*geoset).ok_or(format!("no geoset {geoset}: there are {n}"))?.clone();
+            let picked = pick(&g, vertices, &ids)?;
+            if picked.is_empty() {
+                return Err("no vertex picked".into());
+            }
+            let tris = triangles(&g)?;
+            let kept: Vec<[usize; 3]> = tris.iter().filter(|t| !t.iter().any(|v| picked.binary_search(v).is_ok())).copied().collect();
+            if kept.is_empty() {
+                return Err("every triangle would go: delete the geoset (delete_geoset)".into());
+            }
+            let mut used: Vec<usize> = kept.iter().flatten().copied().collect();
+            used.sort_unstable();
+            used.dedup();
+            let out = subset(&g, &used, &kept, version);
+            let said = format!("geoset {geoset}: {} triangles and {} vertices deleted", tris.len() - kept.len(), g.vertices.len() - used.len());
+            items_mut!(m, Geosets).expect("there")[*geoset] = out;
+            Ok(said)
+        }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
             for g in items_mut!(m, Geosets).into_iter().flatten() {
@@ -1348,6 +1442,10 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
         }
     }
 }
+
+#[cfg(feature = "json")]
+#[path = "edit.json.rs"]
+pub mod json;
 
 #[cfg(test)]
 #[path = "edit.test.rs"]

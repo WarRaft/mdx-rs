@@ -287,3 +287,22 @@ fn normals_flipped_and_made_again() {
     let n = &m.geosets()[0].normals;
     assert!(n[0][2] > 0.1 && n[0][0].abs() > 0.1 && n[0] == n[4], "{:?} {:?}", n[0], n[4]);
 }
+
+#[test]
+fn vertices_transformed_and_deleted() {
+    let mut m = quad();
+    // Vertex 1 (10, 0, 0) turned 90 degrees about Z about the origin: (0, 10, 0); its normal stays up.
+    apply(&mut m, &Op::TransformVertices { geoset: 0, vertices: Vertices::Indices(vec![1]), about: Some([0.0; 3]), scale: [1.0; 3], rotate: [0.0, 0.0, 90.0], translate: [0.0; 3] }).unwrap();
+    let v = m.geosets()[0].vertices[1];
+    assert!(v[0].abs() < 1e-4 && (v[1] - 10.0).abs() < 1e-4, "{v:?}");
+    // Scaled 2 about their middle, then moved up 5.
+    apply(&mut m, &Op::TransformVertices { geoset: 0, vertices: Vertices::Indices(vec![2, 3]), about: None, scale: [2.0, 2.0, 2.0], rotate: [0.0; 3], translate: [0.0, 0.0, 5.0] }).unwrap();
+    assert_eq!((m.geosets()[0].vertices[2], m.geosets()[0].vertices[3]), ([15.0, 10.0, 5.0], [-5.0, 10.0, 5.0]));
+    assert_eq!(m.geosets()[0].extent.max[2], 10.0);
+    // Vertex 5's triangle (the standing one) deleted, and its vertices 4 and 5 with it.
+    let said = apply(&mut m, &Op::DeleteVertices { geoset: 0, vertices: Vertices::Indices(vec![5]) }).unwrap();
+    assert!(said.contains("1 triangles and 2 vertices"), "{said}");
+    assert_eq!((m.geosets()[0].vertices.len(), m.geosets()[0].faces.len()), (4, 6));
+    assert!(apply(&mut m, &Op::DeleteVertices { geoset: 0, vertices: Vertices::All }).is_err());
+    assert!(apply(&mut m, &Op::TransformVertices { geoset: 0, vertices: Vertices::All, about: None, scale: [0.0; 3], rotate: [0.0; 3], translate: [0.0; 3] }).is_err());
+}

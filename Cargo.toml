@@ -15,6 +15,11 @@ path = "src/lib.rs"
 
 [dependencies]
 parser-rs = { path = "../parser-rs" }
+# Operations as JSON (`edit::json`): the MCP tool's and the model viewer's.
+serde_json = { version = "1", optional = true }
+
+[features]
+json = ["dep:serde_json"]
 
 [dev-dependencies]
 # The corpus test reads the game's models from its archives.

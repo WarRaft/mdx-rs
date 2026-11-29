@@ -103,6 +103,14 @@ area; at a seam, vertices at the same place to a thousandth, the other
 side's triangles counted when they turn less than the angle from it;
 checked on the game's Footman: within 0.85 to 0.99 of Blizzard's on
 average). Triangles only (a geoset of strips or fans is refused).
+`TransformVertices` (picked vertices scaled, turned by Euler degrees
+about X, then Y, then Z, and moved, about a point or their box's
+middle; their normals turned with them, by the inverse scale) and
+`DeleteVertices` (their triangles, and the vertices none has any
+longer).
+
+`edit::json` (the feature `json`): an operation from its JSON, the names
+and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 
 `mdl::semantic_tokens`: MDL's highlighting, line by line: a line's first
 word a section or key block when the line opens one (`Geoset {`,
