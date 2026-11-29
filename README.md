@@ -109,6 +109,11 @@ middle; their normals turned with them, by the inverse scale) and
 `DeleteVertices` (their triangles, and the vertices none has any
 longer).
 
+Materials and textures: `AddTexture` (a file or the game's replaceable
+one), `AddMaterial` (a copy of one, or of version 800 a new one of a
+texture), `AddLayer` (on top; its later fields as the top one's; not an
+HD material's), `DeleteLayer` (never the last), `SetGeosetMaterial`.
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

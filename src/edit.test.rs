@@ -306,3 +306,21 @@ fn vertices_transformed_and_deleted() {
     assert!(apply(&mut m, &Op::DeleteVertices { geoset: 0, vertices: Vertices::All }).is_err());
     assert!(apply(&mut m, &Op::TransformVertices { geoset: 0, vertices: Vertices::All, about: None, scale: [0.0; 3], rotate: [0.0; 3], translate: [0.0; 3] }).is_err());
 }
+
+#[test]
+fn materials_and_textures_added() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddTexture { path: "Textures\\Glow.blp".into(), replaceable_id: 0 }).unwrap();
+    apply(&mut m, &Op::AddMaterial { like: Some(0), texture: 0 }).unwrap();
+    apply(&mut m, &Op::AddLayer { material: 1, texture: 1, filter_mode: 3 }).unwrap();
+    apply(&mut m, &Op::SetGeosetMaterial { geoset: 0, material: 1 }).unwrap();
+    let mat = &m.materials()[1];
+    assert_eq!((mat.layers.len(), mat.layers[1].texture_id, mat.layers[1].filter_mode, m.geosets()[0].material_id), (2, 1, 3, 1));
+    apply(&mut m, &Op::DeleteLayer { material: 1, layer: 0 }).unwrap();
+    assert!(apply(&mut m, &Op::DeleteLayer { material: 1, layer: 0 }).is_err());
+    assert!(apply(&mut m, &Op::AddLayer { material: 1, texture: 9, filter_mode: 0 }).is_err());
+    assert!(apply(&mut m, &Op::SetGeosetMaterial { geoset: 0, material: 5 }).is_err());
+    apply(&mut m, &Op::AddMaterial { like: None, texture: 1 }).unwrap();
+    assert_eq!(m.materials().len(), 3);
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}

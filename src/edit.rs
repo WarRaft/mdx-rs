@@ -13,6 +13,12 @@
 //! - `SetMaterial`, `SetLayer`: a material's priority plane; a layer's
 //!   filter mode, texture, alpha, shading flags (`SetLayerFilterModeAction`,
 //!   `SetLayerBitmapAction` ...);
+//! - `AddTexture`, `AddMaterial`, `AddLayer`, `DeleteLayer`,
+//!   `SetGeosetMaterial` (Retera's material editor): a texture (a file,
+//!   or the game's replaceable one), a material (a copy of one, or a new
+//!   one of a texture), a layer on top of a material's, one taken off
+//!   (never its last), a geoset's material; HD materials' layers (1100
+//!   on: textures by slot) aren't added;
 //! - `SetSequence`, `DeleteSequence`: an animation's name, interval, move
 //!   speed, rarity, looping (`SetAnimationNameAction`,
 //!   `SetAnimationInterval...`, `SetAnimationRarityAction`,
@@ -85,6 +91,13 @@ pub enum Op {
     SetTexture { index: usize, path: Option<String>, replaceable_id: Option<u32>, wrap_width: Option<bool>, wrap_height: Option<bool> },
     SetMaterial { index: usize, priority_plane: Option<i32> },
     SetLayer { material: usize, layer: usize, filter_mode: Option<u32>, texture: Option<u32>, alpha: Option<f32>, unshaded: Option<bool>, two_sided: Option<bool> },
+    AddTexture { path: String, replaceable_id: u32 },
+    /// A copy of material `like`, or (without) one layer of `texture`,
+    /// opaque.
+    AddMaterial { like: Option<usize>, texture: u32 },
+    AddLayer { material: usize, texture: u32, filter_mode: u32 },
+    DeleteLayer { material: usize, layer: usize },
+    SetGeosetMaterial { geoset: usize, material: usize },
     SetSequence { index: usize, name: Option<String>, start: Option<u32>, end: Option<u32>, move_speed: Option<f32>, rarity: Option<f32>, looping: Option<bool> },
     DeleteSequence { index: usize },
     RenameNode { name: String, to: String },
@@ -587,6 +600,86 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             bit(&mut t.flags, 1, *wrap_width);
             bit(&mut t.flags, 2, *wrap_height);
             Ok(format!("texture {index}: {:?}, replaceable {}, flags {}", t.path.text(), t.replaceable_id, t.flags))
+        }
+        Op::AddTexture { path, replaceable_id } => {
+            if path.len() >= 260 {
+                return Err(format!("the path is {} bytes: 259 at most", path.len()));
+            }
+            if path.is_empty() && *replaceable_id == 0 {
+                return Err("a texture is a path or a replaceable id".into());
+            }
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Textures(_))) {
+                let at = place_of(m, b"TEXS");
+                m.chunks.insert(at, Chunk::Textures(Vec::new()));
+            }
+            let v = items_mut!(m, Textures).expect("made");
+            v.push(crate::Texture { replaceable_id: *replaceable_id, path: Fixed::new(path, 260), flags: 0 });
+            Ok(format!("texture {} added: {path:?}, replaceable {replaceable_id}", v.len() - 1))
+        }
+        Op::AddMaterial { like, texture } => {
+            let version = m.version();
+            let textures = m.textures().len() as u32;
+            let mat = match like {
+                Some(i) => m.materials().get(*i).cloned().ok_or(format!("no material {i}: there are {}", m.materials().len()))?,
+                None => {
+                    if *texture >= textures {
+                        return Err(format!("no texture {texture}: there are {textures}"));
+                    }
+                    if version != 800 {
+                        return Err(format!("a new material of version {version}: copy one (like)"));
+                    }
+                    let layer = crate::Layer { filter_mode: 0, shading: 0, texture_id: *texture, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest: Vec::new() };
+                    crate::Material { priority_plane: 0, flags: 0, shader: None, layers: vec![layer] }
+                }
+            };
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Materials(_))) {
+                let at = place_of(m, b"MTLS");
+                m.chunks.insert(at, Chunk::Materials(Vec::new()));
+            }
+            let v = items_mut!(m, Materials).expect("made");
+            v.push(mat);
+            Ok(format!("material {} added", v.len() - 1))
+        }
+        Op::AddLayer { material, texture, filter_mode } => {
+            let version = m.version();
+            if version >= 1100 {
+                return Err("an HD material's layer (its textures by slot): not added".into());
+            }
+            let textures = m.textures().len() as u32;
+            if *texture >= textures {
+                return Err(format!("no texture {texture}: there are {textures}"));
+            }
+            if *filter_mode as usize >= FILTER_MODES.len() {
+                return Err(format!("filter mode {filter_mode}: 0 to 6 ({})", FILTER_MODES.join(", ")));
+            }
+            let n = m.materials().len();
+            let mat = items_mut!(m, Materials).and_then(|v| v.get_mut(*material)).ok_or(format!("no material {material}: there are {n}"))?;
+            // Its fields after the first six as the top one's (its version's).
+            let rest = if version == 800 { Vec::new() } else { mat.layers.last().map(|l| l.rest.clone()).unwrap_or_default() };
+            mat.layers.push(crate::Layer { filter_mode: *filter_mode, shading: 0, texture_id: *texture, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest });
+            Ok(format!("material {material}: layer {} added ({}, texture {texture})", mat.layers.len() - 1, FILTER_MODES[*filter_mode as usize]))
+        }
+        Op::DeleteLayer { material, layer } => {
+            let n = m.materials().len();
+            let mat = items_mut!(m, Materials).and_then(|v| v.get_mut(*material)).ok_or(format!("no material {material}: there are {n}"))?;
+            if *layer >= mat.layers.len() {
+                return Err(format!("material {material} has no layer {layer}: it has {}", mat.layers.len()));
+            }
+            if mat.layers.len() == 1 {
+                return Err(format!("material {material}'s only layer: a material has one at least"));
+            }
+            mat.layers.remove(*layer);
+            Ok(format!("material {material}: layer {layer} deleted"))
+        }
+        Op::SetGeosetMaterial { geoset, material } => {
+            let materials = m.materials().len();
+            if *material >= materials {
+                return Err(format!("no material {material}: there are {materials}"));
+            }
+            let n = m.geosets().len();
+            let g = items_mut!(m, Geosets).and_then(|v| v.get_mut(*geoset)).ok_or(format!("no geoset {geoset}: there are {n}"))?;
+            g.material_id = *material as u32;
+            Ok(format!("geoset {geoset}: material {material}"))
         }
         Op::SetMaterial { index, priority_plane } => {
             let materials = items_mut!(m, Materials).ok_or("the model has no materials")?;
