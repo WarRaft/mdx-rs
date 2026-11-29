@@ -248,6 +248,18 @@ impl GeosetAnimation {
         self.read_tracks().1
     }
 
+    /// Its tracks set: `KGAO` then `KGAC`, each when given.
+    pub fn set_tracks(&mut self, alpha: Option<&Track<f32>>, color: Option<&Track<[f32; 3]>>) {
+        let mut w = Writer::new();
+        if let Some(t) = alpha {
+            t.write(b"KGAO", &mut w);
+        }
+        if let Some(t) = color {
+            t.write(b"KGAC", &mut w);
+        }
+        self.tracks = w.into_bytes();
+    }
+
     fn read_tracks(&self) -> (Option<Track<f32>>, Option<Track<[f32; 3]>>) {
         let (mut alpha, mut color) = (None, None);
         let mut r = Reader::new(&self.tracks);

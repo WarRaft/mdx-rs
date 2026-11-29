@@ -75,11 +75,30 @@
 //!   `...RotateAction`, `...ScaleAction`), or deleted with the triangles
 //!   they're of (`DeleteAction`), the vertices no triangle has any longer
 //!   taken out; the geoset's extent made again;
+//! - `SetGeosetAlpha`, `DeleteGeosetAlphaKey`: a geoset's visibility
+//!   (its geoset animation's alpha, `GEOA`, made when it has none): its
+//!   alpha all through, or a key of it at a frame (the track made, not
+//!   interpolated, `DontInterp`: shown or hidden from that frame on, as
+//!   the game's models have it; the first in its animation, a key at the
+//!   animation's start too, the alpha as it was, a key alone holding all
+//!   through an animation in the game); a key deleted (the track with it when
+//!   it was its last);
+//!
+//! An imported geoset's visibility comes with it: its geoset animation's
+//! alpha and colour, their keys within each of the other model's
+//! animations moved to this model's of the same name (none: left out);
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
 
 use crate::{Chunk, Extent, Fixed, Model, Node, NodeTrack};
+
+/// The chunk `variant`'s items, mutable; `None` when the model hasn't it.
+macro_rules! items_mut {
+    ($model:expr, $variant:ident) => {
+        $model.chunks.iter_mut().find_map(|c| if let Chunk::$variant(v) = c { Some(v) } else { None })
+    };
+}
 
 /// A layer's filter modes, by name (MDL's words) and number.
 pub const FILTER_MODES: [&str; 7] = ["None", "Transparent", "Blend", "Additive", "AddAlpha", "Modulate", "Modulate2x"];
@@ -98,6 +117,9 @@ pub enum Op {
     AddLayer { material: usize, texture: u32, filter_mode: u32 },
     DeleteLayer { material: usize, layer: usize },
     SetGeosetMaterial { geoset: usize, material: usize },
+    /// `frame`: a key there; none: the alpha all through.
+    SetGeosetAlpha { geoset: usize, frame: Option<i32>, alpha: f32 },
+    DeleteGeosetAlphaKey { geoset: usize, frame: i32 },
     SetSequence { index: usize, name: Option<String>, start: Option<u32>, end: Option<u32>, move_speed: Option<f32>, rarity: Option<f32>, looping: Option<bool> },
     DeleteSequence { index: usize },
     RenameNode { name: String, to: String },
@@ -182,6 +204,48 @@ fn subset(g: &crate::Geoset, keep: &[usize], tris: &[[usize; 3]], version: u32) 
         out.extent = e;
     }
     out
+}
+
+/// `track`'s keys of `from`'s animations, moved to `to`'s animations of
+/// the same names (any case); how many of them matched. A global
+/// sequence's track: none.
+fn remap_keys<T: Copy>(track: &crate::Track<T>, from: &[crate::Sequence], to: &[crate::Sequence]) -> (Option<crate::Track<T>>, usize) {
+    if track.global_sequence >= 0 {
+        return (None, 0);
+    }
+    let mut keys = Vec::new();
+    let mut matched = 0;
+    for s in from {
+        let Some(t) = to.iter().find(|t| t.name.text().eq_ignore_ascii_case(&s.name.text())) else { continue };
+        matched += 1;
+        let shift = t.start as i64 - s.start as i64;
+        for k in track.keys.iter().filter(|k| k.frame as i64 >= s.start as i64 && k.frame as i64 <= s.end as i64) {
+            let f = k.frame as i64 + shift;
+            if f <= t.end as i64 {
+                keys.push(crate::Key { frame: f as i32, value: k.value, tangents: k.tangents });
+            }
+        }
+    }
+    keys.sort_by_key(|k| k.frame);
+    keys.dedup_by_key(|k| k.frame);
+    ((!keys.is_empty()).then(|| crate::Track { interpolation: track.interpolation, global_sequence: -1, keys }), matched)
+}
+
+/// Geoset `index`'s animation, made (alpha 1, white) when it has none.
+fn geoset_animation(m: &mut Model, index: usize) -> &mut crate::GeosetAnimation {
+    if !m.chunks.iter().any(|c| matches!(c, Chunk::GeosetAnimations(_))) {
+        let at = place_of(m, b"GEOA");
+        m.chunks.insert(at, Chunk::GeosetAnimations(Vec::new()));
+    }
+    let anims = items_mut!(m, GeosetAnimations).expect("made");
+    let at = match anims.iter().position(|a| a.geoset_id == index as u32) {
+        Some(i) => i,
+        None => {
+            anims.push(crate::GeosetAnimation { alpha: 1.0, flags: 0, color: [1.0; 3], geoset_id: index as u32, tracks: Vec::new() });
+            anims.len() - 1
+        }
+    };
+    &mut anims[at]
 }
 
 /// A layer's texture ids in its `rest` (1100 on: each slot's), by byte
@@ -467,12 +531,6 @@ fn bounds(points: impl Iterator<Item = [f32; 3]>) -> Option<Extent> {
     })
 }
 
-/// The chunk `variant`'s items, mutable; `None` when the model hasn't it.
-macro_rules! items_mut {
-    ($model:expr, $variant:ident) => {
-        $model.chunks.iter_mut().find_map(|c| if let Chunk::$variant(v) = c { Some(v) } else { None })
-    };
-}
 
 fn bit(flags: &mut u32, bit: u32, on: Option<bool>) {
     if let Some(on) = on {
@@ -1224,8 +1282,21 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             let geosets = items_mut!(m, Geosets).expect("made");
             geosets.push(g);
             let index = geosets.len() - 1;
+            // Its visibility: its animation, its keys by the animations' names.
+            let visibility = match from.geoset_animations().iter().find(|a| a.geoset_id == *geoset as u32) {
+                None => "always shown".to_string(),
+                Some(src) => {
+                    let (to, from_seqs) = (m.sequences().to_vec(), from.sequences().to_vec());
+                    let (alpha, n) = src.alpha_track().map_or((None, 0), |t| remap_keys(&t, &from_seqs, &to));
+                    let (color, c) = src.color_track().map_or((None, 0), |t| remap_keys(&t, &from_seqs, &to));
+                    let a = geoset_animation(m, index);
+                    (a.alpha, a.flags, a.color) = (src.alpha, src.flags, src.color);
+                    a.set_tracks(alpha.as_ref(), color.as_ref());
+                    if src.alpha_track().is_some() || src.color_track().is_some() { format!("its visibility's keys of {} animation(s) of the same names", n.max(c)) } else { "its visibility".to_string() }
+                }
+            };
             Ok(format!(
-                "geoset {geoset} imported as geoset {index}: material {material}, {textures_added} texture(s) added{}; its geoset animation (its visibility) not imported",
+                "geoset {geoset} imported as geoset {index}: material {material}, {textures_added} texture(s) added{}; {visibility}",
                 if added_bones.is_empty() { String::new() } else { format!(", bones added (no keys): {}", added_bones.join(", ")) }
             ))
         }
@@ -1515,6 +1586,57 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             let said = format!("geoset {geoset}: {} triangles and {} vertices deleted", tris.len() - kept.len(), g.vertices.len() - used.len());
             items_mut!(m, Geosets).expect("there")[*geoset] = out;
             Ok(said)
+        }
+        Op::SetGeosetAlpha { geoset, frame, alpha } => {
+            let n = m.geosets().len();
+            if *geoset >= n {
+                return Err(format!("no geoset {geoset}: there are {n}"));
+            }
+            if !(0.0..=1.0).contains(alpha) {
+                return Err(format!("the alpha {alpha}: 0 to 1"));
+            }
+            let seqs = m.sequences().to_vec();
+            let a = geoset_animation(m, *geoset);
+            match frame {
+                None => {
+                    a.alpha = *alpha;
+                    Ok(format!("geoset {geoset}: alpha {alpha} all through{}", if a.alpha_track().is_some() { " (where its keys don't say)" } else { "" }))
+                }
+                Some(f) => {
+                    let mut track = a.alpha_track().unwrap_or(crate::Track { interpolation: 0, global_sequence: -1, keys: Vec::new() });
+                    if track.global_sequence >= 0 {
+                        return Err(format!("geoset {geoset}'s alpha is a global sequence's: not keyed in an animation"));
+                    }
+                    // The animation's first key: its start's, as it was —
+                    // one key alone holds all through it in the game.
+                    let mut also = String::new();
+                    if let Some(seq) = seqs.iter().find(|s| s.start as i32 <= *f && *f <= s.end as i32)
+                        && *f > seq.start as i32
+                        && !track.keys.iter().any(|k| k.frame >= seq.start as i32 && k.frame <= seq.end as i32)
+                    {
+                        let was = a.alpha_at(seq.start, seq.start, seq.end);
+                        set_key(&mut track, seq.start as i32, was, None);
+                        also = format!(", and at its animation's start {} ({was}) as it was", seq.start);
+                    }
+                    let what = set_key(&mut track, *f, *alpha, None);
+                    let color = a.color_track();
+                    a.set_tracks(Some(&track), color.as_ref());
+                    Ok(format!("geoset {geoset}: the alpha key at {f} {what} ({alpha}){also}"))
+                }
+            }
+        }
+        Op::DeleteGeosetAlphaKey { geoset, frame } => {
+            let a = m.geoset_animations().iter().find(|a| a.geoset_id == *geoset as u32).ok_or(format!("geoset {geoset} has no animation"))?;
+            let mut track = a.alpha_track().ok_or(format!("geoset {geoset} has no alpha keys"))?;
+            let before = track.keys.len();
+            track.keys.retain(|k| k.frame != *frame);
+            if track.keys.len() == before {
+                return Err(format!("geoset {geoset} has no alpha key at {frame}"));
+            }
+            let a = geoset_animation(m, *geoset);
+            let color = a.color_track();
+            a.set_tracks((!track.keys.is_empty()).then_some(&track), color.as_ref());
+            Ok(format!("geoset {geoset}: the alpha key at {frame} deleted"))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;

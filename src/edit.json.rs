@@ -124,6 +124,8 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
         }
         "delete_layer" => Op::DeleteLayer { material: need(o, "material")?, layer: need(o, "layer")? },
         "set_geoset_material" => Op::SetGeosetMaterial { geoset: need(o, "geoset")?, material: need(o, "material")? },
+        "set_geoset_alpha" => Op::SetGeosetAlpha { geoset: need(o, "geoset")?, frame: number(o, "frame")?.map(|f| f.round() as i32), alpha: number(o, "alpha")?.ok_or("`alpha` is needed (0 hidden, 1 shown)")? as f32 },
+        "delete_geoset_alpha_key" => Op::DeleteGeosetAlphaKey { geoset: need(o, "geoset")?, frame: number(o, "frame")?.ok_or("`frame` is needed")?.round() as i32 },
         "set_sequence" => Op::SetSequence { index: need(o, "index")?, name: string(o, "name")?, start: index(o, "start")?, end: index(o, "end")?, move_speed: f32_of("move_speed")?, rarity: f32_of("rarity")?, looping: flag(o, "looping")? },
         "delete_sequence" => Op::DeleteSequence { index: need(o, "index")? },
         "rename_node" => Op::RenameNode { name: string(o, "name")?.ok_or("`name` is needed")?, to: string(o, "to")?.ok_or("`to` is needed")? },
@@ -182,7 +184,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key")),
     })
 }
 

@@ -114,6 +114,15 @@ one), `AddMaterial` (a copy of one, or of version 800 a new one of a
 texture), `AddLayer` (on top; its later fields as the top one's; not an
 HD material's), `DeleteLayer` (never the last), `SetGeosetMaterial`.
 
+A geoset's visibility: `SetGeosetAlpha` (all through, or a key at a
+frame: the geoset animation and its `KGAO` made when it has none, not
+interpolated; the first key in its animation gets one at the
+animation's start, the alpha as it was, as a key alone holds all
+through an animation in the game), `DeleteGeosetAlphaKey`;
+`GeosetAnimation::set_tracks`. `ImportGeoset` brings the geoset's
+visibility: its animation, its keys of each of the other model's
+animations moved to this one's of the same name.
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

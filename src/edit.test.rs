@@ -324,3 +324,43 @@ fn materials_and_textures_added() {
     assert_eq!(m.materials().len(), 3);
     assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
 }
+
+#[test]
+fn a_geosets_visibility_keyed() {
+    let mut m = plain(800);
+    // The test model's geoset animation: alpha 0 at 0, 1 at 2000.
+    apply(&mut m, &Op::SetGeosetAlpha { geoset: 0, frame: Some(500), alpha: 0.0 }).unwrap();
+    let keys: Vec<(i32, f32)> = m.geoset_animations()[0].alpha_track().unwrap().keys.iter().map(|k| (k.frame, k.value)).collect();
+    assert_eq!(keys, [(0, 0.0), (500, 0.0), (2000, 1.0)]);
+    apply(&mut m, &Op::DeleteGeosetAlphaKey { geoset: 0, frame: 0 }).unwrap();
+    apply(&mut m, &Op::DeleteGeosetAlphaKey { geoset: 0, frame: 500 }).unwrap();
+    apply(&mut m, &Op::DeleteGeosetAlphaKey { geoset: 0, frame: 2000 }).unwrap();
+    assert!(m.geoset_animations()[0].alpha_track().is_none());
+    assert!(apply(&mut m, &Op::DeleteGeosetAlphaKey { geoset: 0, frame: 2000 }).is_err());
+    // A geoset without an animation: one made, its key not interpolated.
+    let mut m = quad();
+    m.chunks.retain(|c| !matches!(c, Chunk::GeosetAnimations(_)));
+    apply(&mut m, &Op::SetGeosetAlpha { geoset: 0, frame: Some(100), alpha: 0.0 }).unwrap();
+    // Stand's (0-1000) first: a key at its start as it was (shown) too.
+    let keys: Vec<(i32, f32)> = m.geoset_animations()[0].alpha_track().unwrap().keys.iter().map(|k| (k.frame, k.value)).collect();
+    assert_eq!(keys, [(0, 1.0), (100, 0.0)]);
+    apply(&mut m, &Op::SetGeosetAlpha { geoset: 0, frame: None, alpha: 0.5 }).unwrap();
+    let a = &m.geoset_animations()[0];
+    assert_eq!((a.geoset_id, a.alpha, a.alpha_track().unwrap().interpolation), (0, 0.5, 0));
+    assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
+}
+
+#[test]
+fn an_imported_geosets_visibility_by_the_animations_names() {
+    // The other model: Stand 0-1000, its geoset hidden at 0, shown at 2000 (outside).
+    let mut from = plain(800);
+    apply(&mut from, &Op::SetGeosetAlpha { geoset: 0, frame: Some(300), alpha: 1.0 }).unwrap();
+    // This one: Stand at 5000-6000.
+    let mut m = plain(800);
+    apply(&mut m, &Op::SetSequence { index: 0, name: None, start: Some(5000), end: Some(6000), move_speed: None, rarity: None, looping: None }).unwrap();
+    let said = apply(&mut m, &Op::ImportGeoset { from: Box::new(from), geoset: 0, bones: BoneMatch::To("Root".into()) }).unwrap();
+    assert!(said.contains("1 animation(s) of the same names"), "{said}");
+    let a = m.geoset_animations().iter().find(|a| a.geoset_id == 1).unwrap();
+    let keys: Vec<(i32, f32)> = a.alpha_track().unwrap().keys.iter().map(|k| (k.frame, k.value)).collect();
+    assert_eq!(keys, [(5000, 0.0), (5300, 1.0)]);
+}
