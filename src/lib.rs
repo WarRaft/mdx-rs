@@ -8,6 +8,7 @@
 
 use parser_rs::bin::{BinError, BinResult, Reader, Writer};
 
+pub mod edit;
 pub mod mdl;
 
 /// The versions known: 800 (Reign of Chaos, The Frozen Throne), 900 and

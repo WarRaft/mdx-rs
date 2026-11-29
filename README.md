@@ -40,6 +40,22 @@ A model's texture with an empty path and a replaceable id is the game's
 own: 1 team colour, 2 team glow, 11 the cliff's texture (the cliff
 models), 31-37 the trees'.
 
+## Editing
+
+`edit::apply(model, op)`: one operation, as Retera's Model Studio's
+actions do it, on the whole model; what it did said back, what can't be
+done an error and the model as it was. What refers to what's changed is
+kept right: a geoset deleted takes its geoset animations, the bones'
+geosets and animations after it renumbered; an animation deleted takes
+the geosets' extents of it. `SetModel`, `SetTexture`, `SetMaterial`,
+`SetLayer` (filter mode, texture, alpha, unshaded, two-sided),
+`SetSequence` (name, interval, move speed, rarity, looping),
+`DeleteSequence`, `RenameNode`, `DeleteGeoset`, `Scale` (vertices,
+pivots, extents, translation keys and their tangents), `Translate`,
+`RecalculateExtents` (a geoset's box of its vertices; the model's and
+its animations' of them all, the radius half the diagonal). wc3-mcp's
+`mdx_edit` gives them to a model on disk, `mdx_write` takes MDL text.
+
 ## MDL
 
 The text form (`mdl::parse`, `mdl::to_mdx`; `parse_file` takes either,

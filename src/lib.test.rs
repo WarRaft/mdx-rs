@@ -1,7 +1,7 @@
 use super::*;
 
 /// A small model: a version, a texture, a material, a triangle.
-fn model(version: u32) -> Model {
+pub(crate) fn model(version: u32) -> Model {
     let geoset = Geoset {
         vertices: vec![[0.0, 0.0, 0.0], [128.0, 0.0, 0.0], [0.0, 128.0, 64.0]],
         normals: vec![[0.0, 0.0, 1.0]; 3],
