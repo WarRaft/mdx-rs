@@ -1,6 +1,7 @@
 //! A model saved for another version of the game (WhiteoutFlakes' and
 //! Retera's Model Studio's "Save As"): [`to_classic`], a Reforged model
-//! (900 on) as the classic game reads it (800).
+//! (900 on) as the classic game reads it (800); [`to_reforged`], a classic
+//! one as Reforged's format has it (1100).
 
 use crate::edit::{Op, apply};
 use crate::{Chunk, Model};
@@ -216,6 +217,70 @@ pub fn to_classic(m: &Model) -> Result<(Model, Vec<String>), String> {
     // It must write and read back as classic.
     let bytes = out.to_bytes().map_err(|e| format!("as classic: {e}"))?;
     let back = crate::parse(&bytes).map_err(|e| format!("as classic, read back: {e}"))?;
+    Ok((back, notes))
+}
+
+/// The version [`to_reforged`] writes.
+pub const REFORGED: u32 = 1100;
+
+/// `m` (classic, 800) in Reforged's format (version [`REFORGED`]), as
+/// Blizzard keeps the classic models in Reforged's storage (their SD
+/// ones): each layer its texture in slot 0 with the legacy shader
+/// (`Shader_SD_Legacy`: drawn as in classic), its emissive gain 1, no
+/// fresnel, its texture's and alpha's tracks kept; each geoset of level
+/// of detail 0; no tangents, no skin (its matrix groups as they are). A
+/// Reforged model as it is.
+pub fn to_reforged(m: &Model) -> Result<(Model, Vec<String>), String> {
+    let version = m.version();
+    if version > 800 {
+        return Ok((m.clone(), vec![format!("already Reforged's ({version})")]));
+    }
+    let mut out = m.clone();
+    let mut layers = 0;
+    for c in &mut out.chunks {
+        match c {
+            Chunk::Version(v) => *v = REFORGED,
+            Chunk::Materials(mats) => {
+                for mat in mats {
+                    mat.shader = None;
+                    for l in &mut mat.layers {
+                        // Its tracks: the texture's after its slot, the rest after.
+                        let (mut texture_track, mut others): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+                        let mut at = 0;
+                        while at < l.rest.len() {
+                            let end = track_end(&l.rest, at).ok_or(format!("a layer's track at {at} doesn't read"))?;
+                            if &l.rest[at..at + 4] == b"KMTF" { texture_track.extend(&l.rest[at..end]) } else { others.extend(&l.rest[at..end]) }
+                            at = end;
+                        }
+                        let mut rest = Vec::new();
+                        for f in [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0] {
+                            rest.extend(f.to_le_bytes());
+                        }
+                        rest.extend(0u32.to_le_bytes()); // Shader_SD_Legacy
+                        rest.extend(1u32.to_le_bytes());
+                        rest.extend(l.texture_id.to_le_bytes());
+                        rest.extend(0u32.to_le_bytes()); // slot 0, diffuse
+                        rest.extend(texture_track);
+                        rest.extend(others);
+                        l.rest = rest;
+                        l.texture_id = 0;
+                        layers += 1;
+                    }
+                }
+            }
+            Chunk::Geosets(gs) => {
+                for g in gs {
+                    g.lod = Some((0, crate::Fixed::new("", 80)));
+                    g.tangents = None;
+                    g.skin = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let notes = vec![format!("{layers} layer(s) with the legacy shader (drawn as in classic), as Blizzard's SD models in Reforged")];
+    let bytes = out.to_bytes().map_err(|e| format!("as Reforged's: {e}"))?;
+    let back = crate::parse(&bytes).map_err(|e| format!("as Reforged's, read back: {e}"))?;
     Ok((back, notes))
 }
 

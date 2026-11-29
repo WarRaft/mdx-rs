@@ -60,6 +60,15 @@ chunks classic hasn't (`CORN`, `FAFX`, `BPOS`, a later version's
 storage (5607) saves and reads back (`convert.test.rs`, `CASC_GAME`).
 Its texture paths stay Reforged's: the classic game hasn't those files.
 
+`convert::to_reforged`: a classic model in Reforged's format (1100), as
+Blizzard keeps its classic models in Reforged's storage (their SD ones,
+version 1800): each layer its texture in slot 0 with the legacy shader
+(`Shader_SD_Legacy`, drawn as in classic), emissive gain 1, no fresnel,
+its texture's and alpha's tracks kept; each geoset of level of detail 0;
+no tangents or skin. Every classic model of 1.26's files (3264) converts,
+reads back, and back to classic has its materials as they were
+(`convert.test.rs`, `WAR3_EXTRACT`).
+
 ## Editing
 
 `edit::apply(model, op)`: one operation, as Retera's Model Studio's
