@@ -159,6 +159,11 @@ new white puff; its id the next).
 Ribbon emitters (`RIBB`): `SetRibbon` (heights, alpha, colour, life,
 texture cell, segments a second, cells, material, gravity; keyed ones
 said), `AddRibbon` (as another, or a white one of the first material).
+Texture animations (`TXAN`, kept as bytes; `Model::texture_animations`
+reads them, `set_texture_animations` writes them, byte for byte as the
+game's): added (empty or as another), deleted (the layers with it none,
+later ones renumbered), their keys and tracks set; a layer's by
+`SetLayer`'s `texture_animation`.
 
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.

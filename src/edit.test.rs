@@ -10,7 +10,7 @@ macro_rules! items_mut {
 #[test]
 fn sets_fields_and_says_what() {
     let mut m = model(800);
-    let said = apply(&mut m, &Op::SetLayer { material: 0, layer: 0, filter_mode: Some(2), texture: None, alpha: Some(0.5), unshaded: Some(true), two_sided: Some(true) }).unwrap();
+    let said = apply(&mut m, &Op::SetLayer { material: 0, layer: 0, filter_mode: Some(2), texture: None, alpha: Some(0.5), unshaded: Some(true), two_sided: Some(true), texture_animation: None }).unwrap();
     assert!(said.contains("Blend"), "{said}");
     let l = &m.materials()[0].layers[0];
     assert_eq!((l.filter_mode, l.alpha, l.shading), (2, 0.5, 17));
@@ -30,8 +30,8 @@ fn what_cant_be_done_changes_nothing() {
     let mut m = model(800);
     let was = m.clone();
     for op in [
-        Op::SetLayer { material: 0, layer: 0, filter_mode: None, texture: Some(5), alpha: None, unshaded: None, two_sided: None },
-        Op::SetLayer { material: 0, layer: 0, filter_mode: Some(9), texture: None, alpha: None, unshaded: None, two_sided: None },
+        Op::SetLayer { material: 0, layer: 0, filter_mode: None, texture: Some(5), alpha: None, unshaded: None, two_sided: None, texture_animation: None },
+        Op::SetLayer { material: 0, layer: 0, filter_mode: Some(9), texture: None, alpha: None, unshaded: None, two_sided: None, texture_animation: None },
         Op::SetSequence { index: 0, name: None, start: Some(2000), end: None, move_speed: None, rarity: None, looping: None },
         Op::DeleteGeoset { index: 3 },
         Op::RenameNode { name: "Nobody".into(), to: "X".into() },
@@ -399,4 +399,28 @@ fn ribbons_added_and_set() {
     assert!(apply(&mut m, &Op::SetRibbon { name: "Trail".into(), set: RibbonFields { material: Some(7), ..Default::default() } }).is_err());
     assert_eq!(crate::parse(&m.to_bytes().unwrap()).unwrap(), m);
     assert!(crate::mdl::to_mdl(&m).unwrap().contains("RibbonEmitter \"Trail2\""));
+}
+
+#[test]
+fn texture_animations_added_keyed_and_deleted() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddTextureAnimation { like: None }).unwrap();
+    apply(&mut m, &Op::SetTextureAnimationKey { index: 0, track: TrackKind::Translation, frame: 0, value: vec![0.0, 0.0, 0.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetTextureAnimationKey { index: 0, track: TrackKind::Translation, frame: 1000, value: vec![1.0, 0.0, 0.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetTextureAnimationKey { index: 0, track: TrackKind::Rotation, frame: 0, value: vec![0.0, 0.0, 0.0, 1.0], in_tan: None, out_tan: None }).unwrap();
+    apply(&mut m, &Op::SetLayer { material: 0, layer: 0, filter_mode: None, texture: None, alpha: None, unshaded: None, two_sided: None, texture_animation: Some(0) }).unwrap();
+    let a = &m.texture_animations()[0];
+    assert_eq!((a.translation.as_ref().unwrap().keys.len(), a.rotation.is_some(), a.scaling.is_none()), (2, true, true));
+    assert_eq!(m.materials()[0].layers[0].texture_animation_id, 0);
+    let back = crate::parse(&m.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.texture_animations(), m.texture_animations());
+    assert!(crate::mdl::to_mdl(&m).unwrap().contains("TVertexAnim"));
+    apply(&mut m, &Op::DeleteTextureAnimationKey { index: 0, track: TrackKind::Rotation, frame: 0 }).unwrap();
+    assert!(m.texture_animations()[0].rotation.is_none());
+    apply(&mut m, &Op::AddTextureAnimation { like: Some(0) }).unwrap();
+    apply(&mut m, &Op::DeleteTextureAnimation { index: 0 }).unwrap();
+    assert_eq!((m.texture_animations().len(), m.materials()[0].layers[0].texture_animation_id), (1, u32::MAX));
+    apply(&mut m, &Op::DeleteTextureAnimation { index: 0 }).unwrap();
+    assert!(!m.chunks.iter().any(|c| matches!(c, crate::Chunk::Other { tag, .. } if tag == b"TXAN")));
+    assert!(apply(&mut m, &Op::SetTextureAnimationKey { index: 0, track: TrackKind::Scaling, frame: 0, value: vec![1.0; 3], in_tan: None, out_tan: None }).is_err());
 }

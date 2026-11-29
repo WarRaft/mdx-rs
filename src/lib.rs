@@ -446,6 +446,15 @@ pub struct Camera {
     pub target: [f32; 3],
 }
 
+/// `TXAN`: a texture animation, what a layer's texture coordinates do:
+/// moved (`KTAT`), turned (`KTAR`, a quaternion), scaled (`KTAS`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextureAnimation {
+    pub translation: Option<Track<[f32; 3]>>,
+    pub rotation: Option<Track<[f32; 4]>>,
+    pub scaling: Option<Track<[f32; 3]>>,
+}
+
 /// `BONE`: a node geosets' vertices are bound to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bone {
@@ -923,6 +932,68 @@ impl Model {
             })();
         }
         out
+    }
+
+    /// The texture animations (`TXAN`, kept as bytes), as far as they read.
+    pub fn texture_animations(&self) -> Vec<TextureAnimation> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag: [b'T', b'X', b'A', b'N'], data } = c else { continue };
+            let mut r = Reader::new(data);
+            let _ = (|| -> BinResult<()> {
+                while !r.is_empty() {
+                    let size = r.u32()? as usize;
+                    let mut t = Reader::new(r.bytes(size.saturating_sub(4))?);
+                    let mut a = TextureAnimation::default();
+                    while !t.is_empty() {
+                        match &t.array::<4>()? {
+                            b"KTAT" => a.translation = Some(Track::read(&mut t)?),
+                            b"KTAR" => a.rotation = Some(Track::read(&mut t)?),
+                            b"KTAS" => a.scaling = Some(Track::read(&mut t)?),
+                            _ => break,
+                        }
+                    }
+                    out.push(a);
+                }
+                Ok(())
+            })();
+        }
+        out
+    }
+
+    /// The texture animations set (`TXAN` written; none: the chunk taken
+    /// out), each its tracks in order.
+    pub fn set_texture_animations(&mut self, anims: &[TextureAnimation]) {
+        let mut w = Writer::new();
+        for a in anims {
+            let mut t = Writer::new();
+            if let Some(x) = &a.translation {
+                x.write(b"KTAT", &mut t);
+            }
+            if let Some(x) = &a.rotation {
+                x.write(b"KTAR", &mut t);
+            }
+            if let Some(x) = &a.scaling {
+                x.write(b"KTAS", &mut t);
+            }
+            let body = t.into_bytes();
+            w.u32(body.len() as u32 + 4);
+            w.bytes(&body);
+        }
+        let data = w.into_bytes();
+        let at = self.chunks.iter().position(|c| matches!(c, Chunk::Other { tag, .. } if tag == b"TXAN"));
+        match (at, anims.is_empty()) {
+            (Some(i), true) => {
+                self.chunks.remove(i);
+            }
+            (Some(i), false) => self.chunks[i] = Chunk::Other { tag: *b"TXAN", data },
+            (None, false) => {
+                // Before the textures, after the materials (the file's order).
+                let i = self.chunks.iter().position(|c| matches!(c, Chunk::Textures(_) | Chunk::Geosets(_))).unwrap_or(self.chunks.len());
+                self.chunks.insert(i, Chunk::Other { tag: *b"TXAN", data });
+            }
+            (None, true) => {}
+        }
     }
 
     /// The model's cameras (`CAMS`), as far as they read.

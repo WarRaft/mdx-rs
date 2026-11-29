@@ -182,7 +182,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
                 Some(Value::String(s)) => Some(FILTER_MODES.iter().position(|m| m.eq_ignore_ascii_case(s)).ok_or(format!("filter mode {s:?}: {}", FILTER_MODES.join(", ")))? as u32),
                 _ => index(o, "filter_mode")?,
             };
-            Op::SetLayer { material: need(o, "material")?, layer: need(o, "layer")?, filter_mode, texture: index(o, "texture")?, alpha: f32_of("alpha")?, unshaded: flag(o, "unshaded")?, two_sided: flag(o, "two_sided")? }
+            Op::SetLayer { material: need(o, "material")?, layer: need(o, "layer")?, filter_mode, texture: index(o, "texture")?, alpha: f32_of("alpha")?, unshaded: flag(o, "unshaded")?, two_sided: flag(o, "two_sided")?, texture_animation: number(o, "texture_animation")?.map(|n| n as i32) }
         }
         "add_texture" => Op::AddTexture { path: string(o, "path")?.unwrap_or_default(), replaceable_id: index(o, "replaceable_id")?.unwrap_or(0) },
         "add_material" => Op::AddMaterial { like: index(o, "like")?.map(|i| i as usize), texture: index(o, "texture")?.unwrap_or(0) },
@@ -221,6 +221,28 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
         "rename_node" => Op::RenameNode { name: string(o, "name")?.ok_or("`name` is needed")?, to: string(o, "to")?.ok_or("`to` is needed")? },
         "delete_geoset" => Op::DeleteGeoset { index: need(o, "index")? },
         "recalculate_extents" => Op::RecalculateExtents,
+        "add_texture_animation" => Op::AddTextureAnimation { like: index(o, "like")?.map(|i| i as usize) },
+        "delete_texture_animation" => Op::DeleteTextureAnimation { index: need(o, "index")? },
+        "set_texture_animation_key" => {
+            let track = track(o)?;
+            // A rotation as degrees about Z, or a quaternion.
+            let value = match (track, o.get("angle").and_then(Value::as_f64)) {
+                (crate::edit::TrackKind::Rotation, Some(deg)) => {
+                    let h = (deg as f32).to_radians() / 2.0;
+                    vec![0.0, 0.0, h.sin(), h.cos()]
+                }
+                _ => numbers(o, "value")?.ok_or("`value` is needed (or `angle`, degrees, for a rotation)")?,
+            };
+            Op::SetTextureAnimationKey { index: need(o, "index")?, track, frame: frame(o)?, value, in_tan: numbers(o, "in_tan")?, out_tan: numbers(o, "out_tan")? }
+        }
+        "delete_texture_animation_key" => Op::DeleteTextureAnimationKey { index: need(o, "index")?, track: track(o)?, frame: frame(o)? },
+        "set_texture_animation_track" => {
+            let interpolation = match o.get("interpolation") {
+                Some(Value::String(s)) => Some(crate::edit::INTERPOLATIONS.iter().position(|m| m.eq_ignore_ascii_case(s)).ok_or(format!("interpolation {s:?}: {}", crate::edit::INTERPOLATIONS.join(", ")))? as u32),
+                _ => index(o, "interpolation")?,
+            };
+            Op::SetTextureAnimationTrack { index: need(o, "index")?, track: track(o)?, interpolation, global_sequence: number(o, "global_sequence")?.map(|n| n as i32) }
+        }
         "set_key" => Op::SetKey { node: string(o, "node")?.ok_or("`node` is needed")?, track: track(o)?, frame: frame(o)?, value: numbers(o, "value")?.ok_or("`value` is needed")?, in_tan: numbers(o, "in_tan")?, out_tan: numbers(o, "out_tan")? },
         "delete_key" => Op::DeleteKey { node: string(o, "node")?.ok_or("`node` is needed")?, track: track(o)?, frame: frame(o)? },
         "set_track" => {
@@ -274,7 +296,7 @@ pub fn op(o: &Value, other: &dyn Fn(&Value) -> Result<Box<Model>, String>) -> Re
             }
             Op::Translate { by: v }
         }
-        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon")),
+        other => return Err(format!("no operation {other:?}: set_model, set_texture, set_material, set_layer, set_sequence, delete_sequence, rename_node, delete_geoset, scale, translate, recalculate_extents, set_key, delete_key, set_track, delete_track, add_bone, set_parent, set_pivot, rig, import_geoset, import_sequence, split_geoset, add_team_color, flip_normals, recalculate_normals, transform_vertices, delete_vertices, add_texture, add_material, add_layer, delete_layer, set_geoset_material, set_geoset_alpha, delete_geoset_alpha_key, set_emitter, add_emitter, set_ribbon, add_ribbon, add_texture_animation, delete_texture_animation, set_texture_animation_key, delete_texture_animation_key, set_texture_animation_track")),
     })
 }
 

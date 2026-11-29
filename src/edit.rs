@@ -105,6 +105,13 @@
 //!   gravity; a value a track animates keeps its keys (said). A new one
 //!   under a node at a point: as another, or a white ribbon of the first
 //!   material.
+//! - `AddTextureAnimation`, `DeleteTextureAnimation`,
+//!   `SetTextureAnimationKey`, `DeleteTextureAnimationKey`,
+//!   `SetTextureAnimationTrack` (`TXAN`, Retera's texture animations): a
+//!   layer's texture coordinates moved, turned, scaled by keys; a new one
+//!   empty or as another, its keys and their interpolation, a global
+//!   sequence; deleted, the layers that had it none, those after renumbered.
+//!   A layer's: `SetLayer`'s `texture_animation`.
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -127,7 +134,15 @@ pub enum Op {
     SetModel { name: Option<String>, blend_time: Option<u32> },
     SetTexture { index: usize, path: Option<String>, replaceable_id: Option<u32>, wrap_width: Option<bool>, wrap_height: Option<bool> },
     SetMaterial { index: usize, priority_plane: Option<i32> },
-    SetLayer { material: usize, layer: usize, filter_mode: Option<u32>, texture: Option<u32>, alpha: Option<f32>, unshaded: Option<bool>, two_sided: Option<bool> },
+    /// `texture_animation`: an index, or -1 for none.
+    SetLayer { material: usize, layer: usize, filter_mode: Option<u32>, texture: Option<u32>, alpha: Option<f32>, unshaded: Option<bool>, two_sided: Option<bool>, texture_animation: Option<i32> },
+    AddTextureAnimation { like: Option<usize> },
+    DeleteTextureAnimation { index: usize },
+    /// A key of a texture animation's track: translation, scaling (u, v,
+    /// w) or rotation (a quaternion).
+    SetTextureAnimationKey { index: usize, track: TrackKind, frame: i32, value: Vec<f32>, in_tan: Option<Vec<f32>>, out_tan: Option<Vec<f32>> },
+    DeleteTextureAnimationKey { index: usize, track: TrackKind, frame: i32 },
+    SetTextureAnimationTrack { index: usize, track: TrackKind, interpolation: Option<u32>, global_sequence: Option<i32> },
     AddTexture { path: String, replaceable_id: u32 },
     /// A copy of material `like`, or (without) one layer of `texture`,
     /// opaque.
@@ -827,7 +842,11 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             Ok(format!("material {index}: priority plane {}", mat.priority_plane))
         }
-        Op::SetLayer { material, layer, filter_mode, texture, alpha, unshaded, two_sided } => {
+        Op::SetLayer { material, layer, filter_mode, texture, alpha, unshaded, two_sided, texture_animation } => {
+            let anims = m.texture_animations().len() as i32;
+            if let Some(a) = texture_animation.filter(|a| *a >= anims || *a < -1) {
+                return Err(format!("no texture animation {a}: there are {anims} (-1 for none)"));
+            }
             let textures = m.textures().len() as u32;
             if let Some(t) = texture.filter(|t| *t >= textures) {
                 return Err(format!("no texture {t}: there are {textures}"));
@@ -851,7 +870,11 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             bit(&mut l.shading, 1, *unshaded);
             bit(&mut l.shading, 16, *two_sided);
-            Ok(format!("material {material} layer {layer}: {}, texture {}, alpha {}, shading {}", FILTER_MODES.get(l.filter_mode as usize).unwrap_or(&"?"), l.texture_id, l.alpha, l.shading))
+            if let Some(a) = texture_animation {
+                l.texture_animation_id = if *a < 0 { u32::MAX } else { *a as u32 };
+            }
+            let anim = if l.texture_animation_id == u32::MAX { String::new() } else { format!(", texture animation {}", l.texture_animation_id) };
+            Ok(format!("material {material} layer {layer}: {}, texture {}, alpha {}, shading {}{anim}", FILTER_MODES.get(l.filter_mode as usize).unwrap_or(&"?"), l.texture_id, l.alpha, l.shading))
         }
         Op::SetSequence { index, name, start, end, move_speed, rarity, looping } => {
             let seqs = items_mut!(m, Sequences).ok_or("the model has no animations")?;
@@ -1955,6 +1978,103 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             items_mut!(m, Ribbons).expect("made").push(r);
             Ok(format!("ribbon emitter {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
+        }
+        Op::AddTextureAnimation { like } => {
+            let mut anims = m.texture_animations();
+            let new = match like {
+                Some(i) => anims.get(*i).cloned().ok_or(format!("no texture animation {i}: there are {}", anims.len()))?,
+                None => crate::TextureAnimation::default(),
+            };
+            anims.push(new);
+            m.set_texture_animations(&anims);
+            Ok(format!("texture animation {} added{}", anims.len() - 1, like.map(|i| format!(", as {i}")).unwrap_or_default()))
+        }
+        Op::DeleteTextureAnimation { index } => {
+            let mut anims = m.texture_animations();
+            if *index >= anims.len() {
+                return Err(format!("no texture animation {index}: there are {}", anims.len()));
+            }
+            anims.remove(*index);
+            m.set_texture_animations(&anims);
+            // The layers': its own none, those after one less.
+            let i = *index as u32;
+            let mut unset = 0;
+            if let Some(mats) = items_mut!(m, Materials) {
+                for l in mats.iter_mut().flat_map(|m| m.layers.iter_mut()) {
+                    if l.texture_animation_id == i {
+                        l.texture_animation_id = u32::MAX;
+                        unset += 1;
+                    } else if l.texture_animation_id != u32::MAX && l.texture_animation_id > i {
+                        l.texture_animation_id -= 1;
+                    }
+                }
+            }
+            Ok(format!("texture animation {index} deleted{}", if unset > 0 { format!(" ({unset} layer(s) without one now)") } else { String::new() }))
+        }
+        Op::SetTextureAnimationKey { index, track, frame, value, in_tan, out_tan } => {
+            let mut anims = m.texture_animations();
+            let n = anims.len();
+            let a = anims.get_mut(*index).ok_or(format!("no texture animation {index}: there are {n}"))?;
+            let said = match track {
+                TrackKind::Rotation => {
+                    let q = |v: &[f32]| -> Result<[f32; 4], String> { <[f32; 4]>::try_from(v).map_err(|_| "rotation: a quaternion, 4 numbers".to_string()) };
+                    let tan = match (in_tan, out_tan) {
+                        (Some(i), Some(o)) => Some((q(i)?, q(o)?)),
+                        _ => None,
+                    };
+                    set_key(a.rotation.get_or_insert_with(empty), *frame, q(value)?, tan)
+                }
+                _ => {
+                    let v = |v: &[f32]| -> Result<[f32; 3], String> { <[f32; 3]>::try_from(v).map_err(|_| format!("{track:?}: 3 numbers")) };
+                    let tan = match (in_tan, out_tan) {
+                        (Some(i), Some(o)) => Some((v(i)?, v(o)?)),
+                        _ => None,
+                    };
+                    let t = if *track == TrackKind::Translation { &mut a.translation } else { &mut a.scaling };
+                    set_key(t.get_or_insert_with(empty), *frame, v(value)?, tan)
+                }
+            };
+            m.set_texture_animations(&anims);
+            Ok(format!("texture animation {index}: {track:?} key at {frame} {said}"))
+        }
+        Op::DeleteTextureAnimationKey { index, track, frame } => {
+            let mut anims = m.texture_animations();
+            let n = anims.len();
+            let a = anims.get_mut(*index).ok_or(format!("no texture animation {index}: there are {n}"))?;
+            fn drop_key<T>(t: &mut Option<crate::Track<T>>, frame: i32) -> bool {
+                let Some(tr) = t else { return false };
+                let Some(i) = tr.keys.iter().position(|k| k.frame == frame) else { return false };
+                tr.keys.remove(i);
+                if tr.keys.is_empty() {
+                    *t = None;
+                }
+                true
+            }
+            let done = match track {
+                TrackKind::Translation => drop_key(&mut a.translation, *frame),
+                TrackKind::Rotation => drop_key(&mut a.rotation, *frame),
+                TrackKind::Scaling => drop_key(&mut a.scaling, *frame),
+            };
+            if !done {
+                return Err(format!("texture animation {index} has no {track:?} key at {frame}"));
+            }
+            m.set_texture_animations(&anims);
+            Ok(format!("texture animation {index}: {track:?} key at {frame} deleted"))
+        }
+        Op::SetTextureAnimationTrack { index, track, interpolation, global_sequence } => {
+            if let Some(g) = global_sequence.filter(|g| *g >= m.global_sequences().len() as i32) {
+                return Err(format!("no global sequence {g}: there are {}", m.global_sequences().len()));
+            }
+            let mut anims = m.texture_animations();
+            let n = anims.len();
+            let a = anims.get_mut(*index).ok_or(format!("no texture animation {index}: there are {n}"))?;
+            match track {
+                TrackKind::Translation => interpolate(a.translation.get_or_insert_with(empty), *interpolation, *global_sequence),
+                TrackKind::Rotation => interpolate(a.rotation.get_or_insert_with(empty), *interpolation, *global_sequence),
+                TrackKind::Scaling => interpolate(a.scaling.get_or_insert_with(empty), *interpolation, *global_sequence),
+            }
+            m.set_texture_animations(&anims);
+            Ok(format!("texture animation {index}: {track:?} track set"))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
