@@ -427,6 +427,19 @@ pub enum ExtraKind {
     Collision { shape: u32, vertices: Vec<[f32; 3]>, radius: f32 },
 }
 
+/// `ATCH`: an attachment point, as it reads and writes back: its node, the
+/// model on it (a path, mostly none), a number after the path (0 in the
+/// game's files), its attachment id, and the rest as it was (its
+/// visibility track, `KATV`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    pub node: Node,
+    pub path: String,
+    pub unknown: u32,
+    pub id: u32,
+    pub rest: Vec<u8>,
+}
+
 /// A node of the chunks kept as bytes, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extra {
@@ -933,6 +946,59 @@ impl Model {
             })();
         }
         out
+    }
+
+    /// The attachment points (`ATCH`, kept as bytes), as far as they read.
+    pub fn attachments(&self) -> Vec<Attachment> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag: [b'A', b'T', b'C', b'H'], data } = c else { continue };
+            let mut r = Reader::new(data);
+            let _ = (|| -> BinResult<()> {
+                while !r.is_empty() {
+                    let size = r.u32()? as usize;
+                    let body = r.bytes(size.saturating_sub(4))?;
+                    let mut a = Reader::new(body);
+                    let node = read_node(&mut a)?;
+                    let path = fixed(&mut a, 256)?.text();
+                    let (unknown, id) = (a.u32()?, a.u32()?);
+                    let rest = body[a.pos()..].to_vec();
+                    out.push(Attachment { node, path, unknown, id, rest });
+                }
+                Ok(())
+            })();
+        }
+        out
+    }
+
+    /// The attachment points set (`ATCH` written; none: the chunk taken
+    /// out), in the game's files' place (after the helpers).
+    pub fn set_attachments(&mut self, list: &[Attachment]) {
+        let mut w = Writer::new();
+        for a in list {
+            let mut aw = Writer::new();
+            write_node(&a.node, &mut aw);
+            aw.bytes(&Fixed::new(&a.path, 256).0);
+            aw.u32(a.unknown);
+            aw.u32(a.id);
+            aw.bytes(&a.rest);
+            let body = aw.into_bytes();
+            w.u32(body.len() as u32 + 4);
+            w.bytes(&body);
+        }
+        let data = w.into_bytes();
+        let at = self.chunks.iter().position(|c| matches!(c, Chunk::Other { tag, .. } if tag == b"ATCH"));
+        match (at, list.is_empty()) {
+            (Some(i), true) => {
+                self.chunks.remove(i);
+            }
+            (Some(i), false) => self.chunks[i] = Chunk::Other { tag: *b"ATCH", data },
+            (None, false) => {
+                let i = self.chunks.iter().position(|c| matches!(c, Chunk::Pivots(_) | Chunk::Emitters2(_) | Chunk::Ribbons(_))).unwrap_or(self.chunks.len());
+                self.chunks.insert(i, Chunk::Other { tag: *b"ATCH", data });
+            }
+            (None, true) => {}
+        }
     }
 
     /// The texture animations (`TXAN`, kept as bytes), as far as they read.

@@ -169,6 +169,11 @@ Lights (`LITE`): `SetLight` (kind, attenuation, colours and intensities,
 Reforged's shadows and falloff by the version; keyed ones said),
 `AddLight` (as another, or a white omnidirectional one).
 
+Attachment points (`ATCH`, kept as bytes; `Model::attachments` reads
+them, `set_attachments` writes them, byte for byte as the game's):
+`SetAttachment` (renamed, the model on it, its parent, its pivot),
+`AddAttachment` (under a node at a point; its ids the next).
+
 `edit::json` (the feature `json`): an operation from its JSON, the names
 and fields wc3-mcp's `mdx_edit` says, for it and the model viewer alike.
 

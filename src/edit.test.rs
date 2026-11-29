@@ -445,3 +445,22 @@ fn lights_added_and_set() {
     let text = crate::mdl::to_mdl(&m).unwrap();
     assert!(text.contains("Light \"Glow2\"") && text.contains("Directional"), "{text}");
 }
+
+#[test]
+fn attachments_added_and_set() {
+    let mut m = quad();
+    apply(&mut m, &Op::AddAttachment { name: "Hand Right Ref".into(), parent: Some("Root".into()), pivot: [10.0, 0.0, 40.0], path: String::new() }).unwrap();
+    apply(&mut m, &Op::AddAttachment { name: "Overhead Ref".into(), parent: None, pivot: [0.0, 0.0, 120.0], path: String::new() }).unwrap();
+    let a = m.attachments();
+    assert_eq!((a[0].node.object_id, a[0].node.parent_id, a[0].id, a[1].node.object_id, a[1].id), (1, 0, 0, 2, 1));
+    assert_eq!(m.pivots()[2], [0.0, 0.0, 120.0]);
+    apply(&mut m, &Op::SetAttachment { name: "Hand Right Ref".into(), rename: Some("Hand Left Ref".into()), path: Some("Abilities\\Weapons\\Sword.mdx".into()), parent: Some(String::new()), pivot: Some([-10.0, 0.0, 40.0]) }).unwrap();
+    let a = &m.attachments()[0];
+    assert_eq!((a.node.name.text(), a.path.as_str(), a.node.parent_id, m.pivots()[1]), ("Hand Left Ref".to_string(), "Abilities\\Weapons\\Sword.mdx", u32::MAX, [-10.0, 0.0, 40.0]));
+    assert!(apply(&mut m, &Op::AddAttachment { name: "Overhead Ref".into(), parent: None, pivot: [0.0; 3], path: String::new() }).is_err());
+    assert!(apply(&mut m, &Op::SetAttachment { name: "Nope".into(), rename: None, path: None, parent: None, pivot: None }).is_err());
+    let back = crate::parse(&m.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.attachments(), m.attachments());
+    let text = crate::mdl::to_mdl(&m).unwrap();
+    assert!(text.contains("Attachment \"Hand Left Ref\"") && text.contains("Sword.mdx"), "{text}");
+}

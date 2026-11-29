@@ -120,6 +120,11 @@
 //!   intensity (1200), falloff (1600); a value a track animates keeps its
 //!   keys (said). A new one under a node at a point: as another, or a
 //!   white omnidirectional one.
+//! - `SetAttachment`, `AddAttachment`: an attachment point's (`ATCH`,
+//!   kept as bytes, Retera's): its name (where things attach: `Hand
+//!   Right Ref`), the model on it, its parent, its pivot; a new one under
+//!   a node at a point, its attachment id and object id the next. Its
+//!   visibility track kept as it is.
 //! - `RecalculateExtents`: each geoset's extent its vertices' box, the
 //!   model's and its animations' the box of them all
 //!   (`RecalculateExtentsAction`).
@@ -161,6 +166,9 @@ pub enum Op {
     SetEmitter { name: String, set: Box<EmitterFields> },
     SetRibbon { name: String, set: RibbonFields },
     SetLight { name: String, set: LightFields },
+    /// `parent`: a node's name, or empty for none.
+    SetAttachment { name: String, rename: Option<String>, path: Option<String>, parent: Option<String>, pivot: Option<[f32; 3]> },
+    AddAttachment { name: String, parent: Option<String>, pivot: [f32; 3], path: String },
     AddLight { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     AddRibbon { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
     AddEmitter { name: String, parent: Option<String>, pivot: [f32; 3], like: Option<String> },
@@ -2234,6 +2242,80 @@ fn apply_to(m: &mut Model, op: &Op) -> Result<String, String> {
             }
             items_mut!(m, Lights).expect("made").push(l);
             Ok(format!("light {name:?} added: object id {id}{}", like.as_ref().map(|l| format!(", as {l:?}")).unwrap_or_default()))
+        }
+        Op::SetAttachment { name, rename, path, parent, pivot } => {
+            let mut list = m.attachments();
+            let at = list.iter().position(|a| a.node.name.text() == *name).ok_or(format!("no attachment point named {name:?}"))?;
+            let ids = node_ids(m);
+            if let Some(r) = rename {
+                if r.is_empty() || r.len() >= 80 {
+                    return Err(format!("the name {r:?}: 1 to 79 bytes"));
+                }
+                if r != name && (ids.iter().any(|n| n.0 == *r) || list.iter().any(|a| a.node.name.text() == *r)) {
+                    return Err(format!("a node is named {r:?} already"));
+                }
+            }
+            if let Some(p) = path.as_ref().filter(|p| p.len() >= 256) {
+                return Err(format!("the path {p:?}: under 256 bytes"));
+            }
+            let parent_id = match parent.as_deref() {
+                None => None,
+                Some("") => Some(u32::MAX),
+                Some(p) => Some(ids.iter().find(|n| n.0 == p).ok_or(format!("no node named {p:?} to be the parent"))?.1),
+            };
+            let a = &mut list[at];
+            let id = a.node.object_id as usize;
+            if let Some(r) = rename {
+                a.node.name = Fixed::new(r, 80);
+            }
+            if let Some(p) = path {
+                a.path = p.clone();
+            }
+            if let Some(p) = parent_id {
+                a.node.parent_id = p;
+            }
+            m.set_attachments(&list);
+            if let Some(p) = pivot {
+                let pv = items_mut!(m, Pivots).filter(|v| id < v.len()).ok_or(format!("{name:?} has no pivot (object id {id})"))?;
+                pv[id] = *p;
+            }
+            Ok(format!("attachment point {:?} set", rename.as_ref().unwrap_or(name)))
+        }
+        Op::AddAttachment { name, parent, pivot, path } => {
+            if name.is_empty() || name.len() >= 80 {
+                return Err(format!("the name {name:?}: 1 to 79 bytes"));
+            }
+            if path.len() >= 256 {
+                return Err(format!("the path {path:?}: under 256 bytes"));
+            }
+            let ids = node_ids(m);
+            let mut list = m.attachments();
+            if ids.iter().any(|n| n.0 == *name) || list.iter().any(|a| a.node.name.text() == *name) {
+                return Err(format!("a node is named {name:?} already"));
+            }
+            let parent_id = match parent {
+                Some(p) => ids.iter().find(|n| n.0 == *p).ok_or(format!("no node named {p:?} to be the parent"))?.1,
+                None => u32::MAX,
+            };
+            let pivots = m.pivots().len() as u32;
+            let object = ids.iter().map(|n| n.1 + 1).chain(list.iter().map(|a| a.node.object_id + 1)).max().unwrap_or(0).max(pivots);
+            let id = list.iter().map(|a| a.id + 1).max().unwrap_or(0);
+            list.push(crate::Attachment {
+                node: Node { name: Fixed::new(name, 80), object_id: object, parent_id, flags: 0x800, tracks: Vec::new() },
+                path: path.clone(),
+                unknown: 0,
+                id,
+                rest: Vec::new(),
+            });
+            m.set_attachments(&list);
+            if !m.chunks.iter().any(|c| matches!(c, Chunk::Pivots(_))) {
+                let at = place_of(m, b"PIVT");
+                m.chunks.insert(at, Chunk::Pivots(Vec::new()));
+            }
+            let p = items_mut!(m, Pivots).expect("made");
+            p.resize(object as usize, [0.0; 3]);
+            p.push(*pivot);
+            Ok(format!("attachment point {name:?} added: object id {object}, attachment id {id}"))
         }
         Op::RecalculateExtents => {
             let all = bounds(m.geosets().iter().flat_map(|g| g.vertices.iter().copied())).ok_or("the model has no vertices")?;
