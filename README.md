@@ -251,9 +251,10 @@ back the same (`mdl::tests::every_game_model_through_text`, `MDX_GAME`,
 (with 1 or 2, twelve bytes after its clips the game reads past:
 `Reserved`); a layer's old texture field from 1100 is 0 in the game's
 files (`LegacyTextureID` when it isn't); popcorn emitters' life span and
-speed animated (`KPPL`, `KPPS`). What the text can't say is an error, not a loss: faces
-other than triangles in one group, flags it has no word for, a name
-with `"`.
+speed animated (`KPPL`, `KPPS`); a node's flags no word says (a helper
+flagged a bone, as some maps' models are: the game reads them) are
+`NodeFlags <bits>`. What the text can't say is an error, not a loss:
+faces other than triangles in one group, a name with `"`.
 
 Next: the other nodes (`ATCH`, `EVTS` ...) read into fields and their
 tracks.

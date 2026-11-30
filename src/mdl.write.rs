@@ -209,8 +209,10 @@ impl W {
                 left &= !bit;
             }
         }
+        // Bits no word says (a helper flagged a bone, as some models'
+        // are, which the game reads): as they are.
         if left != 0 {
-            return Err(format!("{:?}: node flags 0x{left:x} the text has no word for", n.name));
+            self.line(1, &format!("NodeFlags {left},"));
         }
         for (tag, bytes) in &n.tracks {
             let (name, kind) = match tag {

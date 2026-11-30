@@ -352,6 +352,11 @@ impl<'a> P<'a> {
                 self.at += 1;
                 n.id = Some(self.u32()?);
             }
+            // Bits no word says, as the writer puts them.
+            "NodeFlags" => {
+                self.at += 1;
+                n.flags |= self.u32()?;
+            }
             "Parent" => {
                 self.at += 1;
                 n.parent = self.int()? as u32;

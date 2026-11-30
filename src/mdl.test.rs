@@ -442,3 +442,19 @@ fn highlighted() {
         (9, 2, T::Property), (9, 8, T::String),
     ]);
 }
+
+#[test]
+fn node_flags_no_word_says_go_through_the_text() {
+    // A helper flagged a bone (0x100, as some maps' models are), and a bit
+    // nothing names (0x200000).
+    let text = BOX.replacen("Helper \"", "Helper \"", 1);
+    let at = text.find("Helper \"").expect("BOX has a helper");
+    let open = at + text[at..].find('{').unwrap() + 1;
+    let with = format!("{}\n\tNodeFlags 2097408,{}", &text[..open], &text[open..]);
+    let bytes = to_mdx(with.as_bytes()).unwrap();
+    let m = crate::parse(&bytes).unwrap();
+    assert_eq!(m.helpers()[0].flags & 0x200100, 0x200100);
+    let back = to_mdl(&m).unwrap();
+    assert!(back.contains("NodeFlags 2097408,"), "{back}");
+    assert_eq!(to_mdx(back.as_bytes()).unwrap(), bytes);
+}
