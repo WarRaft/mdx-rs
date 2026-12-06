@@ -38,7 +38,11 @@ fn write(version: u32, bytes: &[u8]) -> Result<String, (String, usize)> {
     }
     for (tag, at, data) in chunks {
         let mut c = Reader::new(data);
-        w.chunk(&tag, &mut c).map_err(|e| (format!("{}: {e}", show(&tag)), at + c.pos()))?;
+        w.chunk(&tag, &mut c).map_err(|e| match e.split_once(AT) {
+            // A byte the error names, in the chunk: in the file.
+            Some((message, k)) => (format!("{}: {message}", show(&tag)), at + k.parse::<usize>().unwrap_or(c.pos())),
+            None => (format!("{}: {e}", show(&tag)), at + c.pos()),
+        })?;
         if !c.is_empty() {
             return Err((format!("{}: {} bytes left over", show(&tag), c.remaining()), at + c.pos()));
         }
@@ -47,6 +51,10 @@ fn write(version: u32, bytes: &[u8]) -> Result<String, (String, usize)> {
 }
 
 type R<T> = Result<T, String>;
+
+/// An error's tail naming the byte it was found at, in its chunk (taken
+/// off by `write`, which gives the byte in the file).
+const AT: &str = "\u{0}at:";
 
 fn b<T>(r: parser_rs::bin::BinResult<T>) -> R<T> {
     r.map_err(|e| e.to_string())
@@ -100,10 +108,12 @@ struct Node {
 }
 
 fn fixed(r: &mut Reader, n: usize) -> R<String> {
+    let start = r.pos();
     let bytes = b(r.bytes(n))?;
     let end = bytes.iter().position(|&c| c == 0).unwrap_or(n);
-    if bytes[end..].iter().any(|&c| c != 0) {
-        return Err("a name with bytes after its end".into());
+    if let Some(k) = bytes[end..].iter().position(|&c| c != 0) {
+        // The first byte after its end: where the text can't follow.
+        return Err(format!("a name with bytes after its end{AT}{}", start + end + k));
     }
     let s = String::from_utf8_lossy(&bytes[..end]).into_owned();
     if s.contains('"') {
