@@ -11,20 +11,36 @@ use parser_rs::bin::Reader;
 /// or a name with a `"` in it.
 pub fn to_mdl(model: &Model) -> Result<String, String> {
     let bytes = model.to_bytes().map_err(|e| e.to_string())?;
-    let mut r = Reader::new(&bytes);
-    r.bytes(4).map_err(|e| e.to_string())?;
-    let mut w = W { out: String::new(), version: model.version() };
+    write(model.version(), &bytes).map_err(|(message, _)| message)
+}
+
+/// Where in `bytes`, the file `model` was read from, its text form stops
+/// being written: the byte the writer stopped at, when [`to_mdl`] fails
+/// and the file's own bytes fail the same way (a viewer marks what was
+/// read before it).
+pub fn stops_at(model: &Model, bytes: &[u8]) -> Option<usize> {
+    write(model.version(), bytes).err().map(|(_, at)| at)
+}
+
+/// `bytes` (a binary model) written as MDL; the error with the byte it
+/// was found at.
+fn write(version: u32, bytes: &[u8]) -> Result<String, (String, usize)> {
+    let mut r = Reader::new(bytes);
+    let fail = |e: parser_rs::bin::BinError| (e.message, e.offset);
+    r.bytes(4).map_err(fail)?;
+    let mut w = W { out: String::new(), version };
     let mut chunks = Vec::new();
     while !r.is_empty() {
-        let tag = r.array::<4>().map_err(|e| e.to_string())?;
-        let size = r.u32().map_err(|e| e.to_string())? as usize;
-        chunks.push((tag, r.bytes(size).map_err(|e| e.to_string())?));
+        let tag = r.array::<4>().map_err(fail)?;
+        let size = r.u32().map_err(fail)? as usize;
+        let at = r.pos();
+        chunks.push((tag, at, r.bytes(size).map_err(fail)?));
     }
-    for (tag, data) in chunks {
+    for (tag, at, data) in chunks {
         let mut c = Reader::new(data);
-        w.chunk(&tag, &mut c).map_err(|e| format!("{}: {e}", show(&tag)))?;
+        w.chunk(&tag, &mut c).map_err(|e| (format!("{}: {e}", show(&tag)), at + c.pos()))?;
         if !c.is_empty() {
-            return Err(format!("{}: {} bytes left over", show(&tag), c.remaining()));
+            return Err((format!("{}: {} bytes left over", show(&tag), c.remaining()), at + c.pos()));
         }
     }
     Ok(w.out)

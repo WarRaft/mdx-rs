@@ -1572,7 +1572,7 @@ fn shader_name(shader: u32) -> &'static str {
 
 #[path = "mdl.write.rs"]
 mod write;
-pub use write::to_mdl;
+pub use write::{stops_at, to_mdl};
 
 #[cfg(test)]
 #[path = "mdl.test.rs"]
