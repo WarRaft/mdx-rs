@@ -23,10 +23,25 @@ pub const MAGIC: [u8; 4] = *b"MDLX";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixed(pub Vec<u8>);
 
+/// A byte of what a fixed field holds after its name's end, as a
+/// character of a name's text (Supplementary Private Use Area-A: never
+/// in a real name), for [`Fixed::new`] to write as that byte.
+pub fn tail_char(b: u8) -> char {
+    char::from_u32(TAIL + b as u32).expect("a private use character")
+}
+const TAIL: u32 = 0xF0000;
+
 impl Fixed {
-    /// `text` in `len` bytes, zeros after; cut if longer.
+    /// `text` in `len` bytes, zeros after; cut if longer. Its
+    /// [`tail_char`]s written as their bytes.
     pub fn new(text: &str, len: usize) -> Fixed {
-        let mut bytes = text.as_bytes().to_vec();
+        let mut bytes = Vec::with_capacity(len);
+        for c in text.chars() {
+            match c as u32 {
+                v if (TAIL..TAIL + 256).contains(&v) => bytes.push((v - TAIL) as u8),
+                _ => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
         bytes.resize(len, 0);
         Fixed(bytes)
     }

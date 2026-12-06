@@ -253,8 +253,19 @@ back the same (`mdl::tests::every_game_model_through_text`, `MDX_GAME`,
 files (`LegacyTextureID` when it isn't); popcorn emitters' life span and
 speed animated (`KPPL`, `KPPS`); a node's flags no word says (a helper
 flagged a bone, as some maps' models are: the game reads them) are
-`NodeFlags <bits>`. What the text can't say is an error, not a loss:
-faces other than triangles in one group, a name with `"`.
+`NodeFlags <bits>`, a node's kind bit missing (its section sets it)
+`NodeFlagsUnset <bits>`; a geoset animation's flags the words don't say
+(bits past 1 and 2, a colour without its flag) `GeosetAnimFlags <bits>`;
+faces in groups, each its own block of its kind (`Triangles`,
+`TriangleStrip`, `TriangleFan`, `Quads` ...); an empty chunk
+`EmptyChunk "PREM",`. A fixed field (a name, a path, a 900/1000
+material's shader) holds what was there before when a shorter text was
+written over a longer one, or a mark: what's after its first zero, to its
+last byte that isn't, is kept as `"Ghost Strike" + "\0{252}PDR"`
+(printable characters as they are, `\0` a zero, `\0{N}` N of them,
+`\xNN` any other byte). All 146 models of a protected map (Last Guards)
+through text and back the same, every string field given such a rest
+too. What the text can't say is an error, not a loss: a name with `"`.
 
 Next: the other nodes (`ATCH`, `EVTS` ...) read into fields and their
 tracks.

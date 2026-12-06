@@ -35,6 +35,76 @@ impl std::error::Error for MdlError {}
 
 type R<T> = Result<T, MdlError>;
 
+/// A face group's kind, by its number (`PTYP`), as the text says it.
+pub(crate) const FACE_KINDS: [&str; 10] =
+    ["Points", "Lines", "LineLoop", "LineStrip", "Triangles", "TriangleStrip", "TriangleFan", "Quads", "QuadStrip", "Polygons"];
+
+/// What a fixed field holds after its name's end (its first zero on, to
+/// its last byte that isn't zero) as the text after `+`: printable
+/// characters as they are, `\0` a zero, `\0{N}` N of them, `\xNN` any
+/// other byte (a `"` and a `\` too).
+pub fn tail_text(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0 {
+            let run = bytes[i..].iter().take_while(|&&c| c == 0).count();
+            if run > 1 {
+                out.push_str(&format!("\\0{{{run}}}"));
+            } else {
+                out.push_str("\\0");
+            }
+            i += run;
+            continue;
+        }
+        if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("\\x{b:02X}"));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// [`tail_text`]'s text back as its bytes.
+fn tail_bytes(text: &str) -> Result<Vec<u8>, String> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        match b.get(i + 1) {
+            Some(b'0') => {
+                i += 2;
+                if b.get(i) == Some(&b'{') {
+                    let close = text[i..].find('}').ok_or("`\\0{` without its `}`")? + i;
+                    let n: usize = text[i + 1..close].parse().map_err(|_| format!("`\\0{{{}}}`: a count expected", &text[i + 1..close]))?;
+                    out.extend(std::iter::repeat_n(0, n));
+                    i = close + 1;
+                } else {
+                    out.push(0);
+                }
+            }
+            Some(b'x') => {
+                let hex = text.get(i + 2..i + 4).ok_or("`\\x` without two hex digits")?;
+                out.push(u8::from_str_radix(hex, 16).map_err(|_| format!("`\\x{hex}`: two hex digits expected"))?);
+                i += 4;
+            }
+            _ => return Err("after the name, `\\` starts `\\0`, `\\0{N}` or `\\xNN`".into()),
+        }
+    }
+    if out.first() != Some(&0) {
+        return Err("what's left after a name starts with its end, `\\0`".into());
+    }
+    Ok(out)
+}
+
 /// The versions read: 800 (classic) to 1800.
 pub const VERSIONS: [u32; 11] = [800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800];
 
@@ -243,10 +313,20 @@ impl<'a> P<'a> {
 
     fn string(&mut self) -> R<String> {
         let t = self.next()?;
-        match t.text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            Some(s) if t.text.len() >= 2 => Ok(s.to_string()),
-            _ => Err(MdlError { line: t.line, message: format!("a string in quotes expected, `{}` found", t.text) }),
+        let mut out = match t.text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            Some(s) if t.text.len() >= 2 => s.to_string(),
+            _ => return Err(MdlError { line: t.line, message: format!("a string in quotes expected, `{}` found", t.text) }),
+        };
+        // `+ "\0{252}PDR"`: what its fixed field holds after its end.
+        if self.is("+") {
+            let t = self.next()?;
+            let Some(tail) = t.text.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|_| t.text.len() >= 2) else {
+                return Err(MdlError { line: t.line, message: format!("after `+`, a string of what's left after the name expected, `{}` found", t.text) });
+            };
+            let bytes = tail_bytes(tail).map_err(|m| MdlError { line: t.line, message: m })?;
+            out.extend(bytes.into_iter().map(crate::tail_char));
         }
+        Ok(out)
     }
 
     fn vec<const N: usize>(&mut self) -> R<[f32; N]> {
@@ -357,6 +437,11 @@ impl<'a> P<'a> {
                 self.at += 1;
                 n.flags |= self.u32()?;
             }
+            // The kind's bit, which its section sets, not in the file.
+            "NodeFlagsUnset" => {
+                self.at += 1;
+                n.flags &= !self.u32()?;
+            }
             "Parent" => {
                 self.at += 1;
                 n.parent = self.int()? as u32;
@@ -438,6 +523,15 @@ impl<'a> P<'a> {
         chunks[i].1.u32(self.version);
         while self.at < self.t.len() {
             let t = self.next()?;
+            // `EmptyChunk "PREM",`: a chunk with nothing in it, kept in its place.
+            if t.text == "EmptyChunk" {
+                let line = t.line;
+                let name = self.string()?;
+                let tag: [u8; 4] = name.as_bytes().try_into().map_err(|_| MdlError { line, message: format!("`EmptyChunk \"{name}\"`: a chunk's four letters expected") })?;
+                chunk(&mut chunks, &tag);
+                self.is(",");
+                continue;
+            }
             let tag: &[u8; 4] = match t.text {
                 "Model" => b"MODL",
                 "Sequences" => b"SEQS",
@@ -609,6 +703,8 @@ impl<'a> P<'a> {
             self.expect("Material")?;
             self.expect("{")?;
             let (mut plane, mut flags, mut shader, mut layers) = (0i32, 0u32, 0u32, Vec::new());
+            // Its text as written, for the fixed field (any name, a rest kept).
+            let mut shader_text = None;
             while self.more()? {
                 let t = self.next()?;
                 match t.text {
@@ -618,7 +714,11 @@ impl<'a> P<'a> {
                     "SortPrimsFarZ" => flags |= 0x10,
                     "FullResolution" => flags |= 0x20,
                     "PriorityPlane" => plane = self.int()? as i32,
-                    "Shader" => shader = shader_of(&self.string()?),
+                    "Shader" => {
+                        let text = self.string()?;
+                        shader = shader_of(&text);
+                        shader_text = Some(text);
+                    }
                     "Layer" => layers.push(self.layer(shader)?),
                     _ => return self.unknown("Material", t),
                 }
@@ -628,7 +728,7 @@ impl<'a> P<'a> {
             mw.u32(flags);
             let hd = shader == 1 || shader == 24;
             if matches!(self.version, 900 | 1000) {
-                mw.bytes(&Fixed::new(if hd { shader_name(shader) } else { "" }, 80).0);
+                mw.bytes(&Fixed::new(shader_text.as_deref().unwrap_or(if hd { shader_name(shader) } else { "" }), 80).0);
             }
             mw.bytes(b"LAYS");
             if self.version < 1100 {
@@ -822,6 +922,7 @@ impl<'a> P<'a> {
     fn geoset(&mut self, w: &mut Writer) -> R<()> {
         self.expect("{")?;
         let mut g = Geoset { face_types: vec![4], ..Default::default() };
+        let mut face_groups: Option<(Vec<u32>, Vec<u32>)> = None;
         let (mut lod, mut lod_name) = (0, String::new());
         let mut skin = Vec::new();
         while self.more()? {
@@ -840,13 +941,16 @@ impl<'a> P<'a> {
                 "SkinWeights" => skin = self.list(Self::u32)?,
                 "VertexGroup" => g.vertex_groups = self.list(Self::u32)?.into_iter().map(|v| v as u8).collect(),
                 "Faces" => {
+                    // Each block a group of its kind.
                     self.count()?;
                     self.expect("{")?;
+                    let (mut kinds, mut groups) = (Vec::new(), Vec::new());
                     while self.more()? {
                         let k = self.next()?;
-                        if k.text != "Triangles" {
+                        let Some(kind) = FACE_KINDS.iter().position(|n| *n == k.text) else {
                             return self.unknown("Faces", k);
-                        }
+                        };
+                        let before = g.faces.len();
                         self.expect("{")?;
                         while self.more()? {
                             if self.is("{") {
@@ -857,7 +961,10 @@ impl<'a> P<'a> {
                                 g.faces.push(self.u32()? as u16);
                             }
                         }
+                        kinds.push(kind as u32);
+                        groups.push((g.faces.len() - before) as u32);
                     }
+                    face_groups = Some((kinds, groups));
                 }
                 "Groups" => {
                     self.count()?;
@@ -888,7 +995,10 @@ impl<'a> P<'a> {
                 _ => return self.unknown("Geoset", t),
             }
         }
-        g.face_groups = vec![g.faces.len() as u32];
+        match face_groups {
+            Some((kinds, groups)) => (g.face_types, g.face_groups) = (kinds, groups),
+            None => g.face_groups = vec![g.faces.len() as u32],
+        }
         if self.version > 800 {
             g.lod = Some((lod, Fixed::new(&lod_name, 80)));
         }
@@ -902,6 +1012,7 @@ impl<'a> P<'a> {
     fn geoset_anim(&mut self, w: &mut Writer) -> R<()> {
         self.expect("{")?;
         let (mut alpha, mut flags, mut color, mut id, mut tracks) = (1.0, 0, [1.0; 3], u32::MAX, Tracks::default());
+        let mut said_flags = None;
         while self.more()? {
             let is_static = self.is("static");
             let t = self.next()?;
@@ -913,12 +1024,14 @@ impl<'a> P<'a> {
                     self.animated(is_static, b"KGAC", Vec3, &mut tracks, Self::color, &mut color)?;
                 }
                 "DropShadow" => flags |= 1,
+                // Its flags as they are, when the words don't say them.
+                "GeosetAnimFlags" => said_flags = Some(self.u32()?),
                 _ => return self.unknown("GeosetAnim", t),
             }
         }
         let mut aw = Writer::new();
         aw.f32(alpha);
-        aw.u32(flags);
+        aw.u32(said_flags.unwrap_or(flags));
         color.iter().for_each(|v| aw.f32(*v));
         aw.u32(id);
         tracks.write(&[b"KGAO", b"KGAC"], &mut aw);
@@ -1555,6 +1668,8 @@ impl LayerData {
 /// A shader by its name (any case): 0 SD, 1 HD, 2 SD on HD, 24
 /// crystal; SD for another.
 fn shader_of(name: &str) -> u32 {
+    // (Up to a fixed field's rest, if any.)
+    let name = name.split(|c: char| (0xF0000..0xF0100).contains(&(c as u32))).next().unwrap_or("");
     [("Shader_SD_Legacy", 0), ("Shader_HD_DefaultUnit", 1), ("Shader_SD_FixedFunction", 2), ("Shader_HD_Crystal", 24)]
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))

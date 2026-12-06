@@ -37,6 +37,16 @@ fn write(version: u32, bytes: &[u8]) -> Result<String, (String, usize)> {
         chunks.push((tag, at, r.bytes(size).map_err(fail)?));
     }
     for (tag, at, data) in chunks {
+        // A chunk with nothing in it (no section says one): said, kept.
+        if data.is_empty() && tag != *b"VERS" && tag.iter().all(u8::is_ascii_alphanumeric) {
+            let before = w.out.len();
+            let mut c = Reader::new(data);
+            if w.chunk(&tag, &mut c).is_err() || w.out.len() == before {
+                w.out.truncate(before);
+                w.line(0, &format!("EmptyChunk \"{}\",", show(&tag)));
+            }
+            continue;
+        }
         let mut c = Reader::new(data);
         w.chunk(&tag, &mut c).map_err(|e| match e.split_once(AT) {
             // A byte the error names, in the chunk: in the file.
@@ -111,13 +121,15 @@ fn fixed(r: &mut Reader, n: usize) -> R<String> {
     let start = r.pos();
     let bytes = b(r.bytes(n))?;
     let end = bytes.iter().position(|&c| c == 0).unwrap_or(n);
-    if let Some(k) = bytes[end..].iter().position(|&c| c != 0) {
-        // The first byte after its end: where the text can't follow.
-        return Err(format!("a name with bytes after its end{AT}{}", start + end + k));
-    }
     let s = String::from_utf8_lossy(&bytes[..end]).into_owned();
     if s.contains('"') {
-        return Err(format!("{s:?}: a name with '\"'"));
+        return Err(format!("{s:?}: a name with '\"'{AT}{start}"));
+    }
+    // What's left after its end (a name written over a longer one: the old
+    // one's rest, or a mark): kept, as `"name" + "\0{252}PDR"` (callers
+    // put the result in quotes).
+    if let Some(last) = bytes.iter().rposition(|&c| c != 0).filter(|&l| l > end) {
+        return Ok(format!("{s}\" + \"{}", crate::mdl::tail_text(&bytes[end..=last])));
     }
     Ok(s)
 }
@@ -239,6 +251,10 @@ impl W {
         // are, which the game reads): as they are.
         if left != 0 {
             self.line(1, &format!("NodeFlags {left},"));
+        }
+        // Its kind's bit not set (its section sets it): said, kept so.
+        if n.flags & kind != kind {
+            self.line(1, &format!("NodeFlagsUnset {},", kind & !n.flags));
         }
         for (tag, bytes) in &n.tracks {
             let (name, kind) = match tag {
@@ -388,19 +404,19 @@ impl W {
                     let (alpha, flags) = (b(a.f32())?, b(a.u32())?);
                     let color = [b(a.f32())?, b(a.f32())?, b(a.f32())?];
                     let id = b(a.u32())?;
-                    if flags > 3 {
-                        return Err(format!("a geoset animation's flags {flags}"));
-                    }
                     let tracks = Self::tracks(&mut a, &[(b"KGAO", Kind::Float), (b"KGAC", Kind::Vec3)])?;
                     self.line(0, "GeosetAnim {");
                     if flags & 1 != 0 {
                         self.line(1, "DropShadow,");
                     }
                     self.animated(1, "Alpha", f(alpha), &tracks, b"KGAO", Kind::Float)?;
-                    if flags & 2 != 0 {
+                    let colored = flags & 2 != 0 || color != [1.0; 3] || tracks.iter().any(|(t, _)| t == b"KGAC");
+                    if colored {
                         self.animated(1, "Color", vec(&[color[2], color[1], color[0]]), &tracks, b"KGAC", Kind::Vec3)?;
-                    } else if color != [1.0; 3] || tracks.iter().any(|(t, _)| t == b"KGAC") {
-                        return Err("a geoset animation's colour without its flag".into());
+                    }
+                    // Bits the words don't say (or a colour without its own): as they are.
+                    if flags != (flags & 1) | if colored { 2 } else { 0 } {
+                        self.line(1, &format!("GeosetAnimFlags {flags},"));
                     }
                     self.line(1, &format!("GeosetId {},", if id == u32::MAX { "None".to_string() } else { id.to_string() }));
                     self.ordered(1, &tracks, &[(b"KGAO", "Alpha", Kind::Float), (b"KGAC", "Color", Kind::Vec3)])?;
@@ -911,8 +927,11 @@ impl W {
         let groups: Vec<u32> = (0..n).map(|_| b(g.u32())).collect::<R<_>>()?;
         let n = tagged(g, b"PVTX")?;
         let faces: Vec<u16> = (0..n).map(|_| b(g.u16())).collect::<R<_>>()?;
-        if types != [4] || groups != [faces.len() as u32] {
-            return Err(format!("faces of kinds {types:?} in groups {groups:?}: the text has triangles alone"));
+        if types.len() != groups.len() || groups.iter().map(|&n| n as usize).sum::<usize>() != faces.len() {
+            return Err(format!("faces of kinds {types:?} in groups {groups:?}: not the {} faces", faces.len()));
+        }
+        if let Some(k) = types.iter().find(|&&k| k as usize >= crate::mdl::FACE_KINDS.len()) {
+            return Err(format!("faces of kind {k}"));
         }
         let n = tagged(g, b"GNDX")?;
         let vertex_groups = b(g.bytes(n))?.to_vec();
@@ -985,10 +1004,15 @@ impl W {
             self.line(2, &format!("{vg},"));
         }
         self.line(1, "}");
-        self.line(1, &format!("Faces 1 {} {{", faces.len()));
-        self.line(2, "Triangles {");
-        self.line(3, &format!("{{ {} }},", faces.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")));
-        self.line(2, "}");
+        self.line(1, &format!("Faces {} {} {{", groups.len(), faces.len()));
+        let mut at = 0;
+        for (kind, n) in types.iter().zip(&groups) {
+            let part = &faces[at..at + *n as usize];
+            at += *n as usize;
+            self.line(2, &format!("{} {{", crate::mdl::FACE_KINDS[*kind as usize]));
+            self.line(3, &format!("{{ {} }},", part.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")));
+            self.line(2, "}");
+        }
         self.line(1, "}");
         self.line(1, &format!("Groups {} {} {{", matrix_groups.len(), matrix_indices.len()));
         let mut at = 0;

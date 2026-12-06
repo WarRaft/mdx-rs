@@ -458,3 +458,79 @@ fn node_flags_no_word_says_go_through_the_text() {
     assert!(back.contains("NodeFlags 2097408,"), "{back}");
     assert_eq!(to_mdx(back.as_bytes()).unwrap(), bytes);
 }
+
+/// A fixed name written over a longer one keeps the rest: in the text
+/// after `+`, and back in the bytes.
+#[test]
+fn what_a_name_field_holds_after_its_end_is_kept() {
+    let u32 = |n: u32| n.to_le_bytes().to_vec();
+    let mut name = vec![0u8; 80];
+    name[..5].copy_from_slice(b"Ghost");
+    let mut file = vec![0u8; 260];
+    file[252..255].copy_from_slice(b"PDR");
+    file[256] = b'"';
+    file[257] = 0xC8;
+    let modl: Vec<u8> = [name, file, vec![0; 28], u32(0)].concat();
+    let bytes: Vec<u8> = [b"MDLX".to_vec(), b"VERS".to_vec(), u32(4), u32(800), b"MODL".to_vec(), u32(modl.len() as u32), modl].concat();
+    let model = crate::parse(&bytes).unwrap();
+    let text = to_mdl(&model).unwrap();
+    assert!(text.contains(r#"AnimationFile "" + "\0{252}PDR\0\x22\xC8","#), "{text}");
+    assert_eq!(to_mdx(text.as_bytes()).unwrap(), bytes);
+    assert_eq!(tail_text(b"\0a\0\0b"), r"\0a\0{2}b");
+}
+
+/// What the text once couldn't say, kept: a shader's name with a rest
+/// (900, 1000), faces in several groups of other kinds, a geoset
+/// animation's flags no word says, an empty chunk.
+#[test]
+fn what_the_text_once_lost_is_kept() {
+    // A shader's name with a rest (900, 1000: a fixed field).
+    for version in ["900", "1000"] {
+        let text = BOX.replace("FormatVersion 800,", &format!("FormatVersion {version},")).replace("\tMaterial {\n", "\tMaterial {\n\t\tShader \"Shader_HD_DefaultUnit\" + \"\\0X\",\n");
+        let bytes = to_mdx(text.as_bytes()).unwrap();
+        let again = to_mdl(&crate::parse(&bytes).unwrap()).unwrap();
+        assert!(again.contains(r#"Shader "Shader_HD_DefaultUnit" + "\0X","#), "{again}");
+        assert_eq!(to_mdx(again.as_bytes()).unwrap(), bytes);
+    }
+    // (The tests' model is one 800 has as text.)
+    for version in [800] {
+        let mut m = crate::tests::model(version);
+        // (Its ATCH is three bytes of nothing: no text has it.)
+        m.chunks.retain(|c| !matches!(c, Chunk::Other { tag, .. } if tag == b"ATCH"));
+        for c in &mut m.chunks {
+            match c {
+                Chunk::Materials(ms) => {
+                    if let Some(s) = &mut ms[0].shader {
+                        s.0[20] = b'Z';
+                    }
+                }
+                Chunk::Geosets(gs) => {
+                    let g = &mut gs[0];
+                    g.faces = vec![0, 1, 2, 0, 1, 2];
+                    g.face_types = vec![4, 5];
+                    g.face_groups = vec![3, 3];
+                }
+                Chunk::GeosetAnimations(a) => {
+                    a[0].flags = 26;
+                    a[0].color = [0.5, 1.0, 1.0];
+                }
+                _ => {}
+            }
+        }
+        m.chunks.push(Chunk::Other { tag: *b"PREM", data: vec![] });
+        // (In the game's order, which the text's reader writes.)
+        let written = m.to_bytes().unwrap();
+        let mut chunks = Vec::new();
+        let mut i = 4;
+        while i < written.len() {
+            let n = u32::from_le_bytes(written[i + 4..i + 8].try_into().unwrap()) as usize;
+            chunks.push(&written[i..i + 8 + n]);
+            i += 8 + n;
+        }
+        chunks.sort_by_key(|c| ORDER.iter().position(|o| o[..] == c[..4]).unwrap_or(ORDER.len()));
+        let bytes: Vec<u8> = [&written[..4]].into_iter().chain(chunks).flatten().copied().collect();
+        let text = to_mdl(&crate::parse(&bytes).unwrap()).unwrap();
+        assert!(text.contains("TriangleStrip {") && text.contains("GeosetAnimFlags 26,") && text.contains("EmptyChunk \"PREM\","), "{text}");
+        assert_eq!(to_mdx(text.as_bytes()).unwrap(), bytes, "version {version}: {text}");
+    }
+}
