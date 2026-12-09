@@ -1,0 +1,204 @@
+//! A model as the asset store knows it (website-rs README "Asset store"):
+//! its parts, each hashed apart, so models alike are found by the parts
+//! they share; the files it names (textures, a particle emitter's model)
+//! and those names rewritten (to the store's `<hash>.ext`).
+//!
+//! A part's hash is of its MDX bytes, written alone (a geoset in a model
+//! of nothing else ...): MDL is read into the same binary, so a model's
+//! parts are the same whichever it came from. The parts are a set: their
+//! order in the model means nothing. Beside the exact ones, coarse ones
+//! (`*_shape`) that survive an edit: a geoset's vertex count and box, a
+//! sequence's name and length.
+
+use crate::{Chunk, Fixed, Model, node_items};
+use sha2::{Digest, Sha256};
+
+/// A part: its kind (`geoset`, `material`, `texture`, `sequence`,
+/// `skeleton`, a chunk kept as bytes by its tag ...), which (its index
+/// in its chunk), its SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub kind: String,
+    pub index: usize,
+    pub hash: [u8; 32],
+}
+
+impl Part {
+    pub fn hex(&self) -> String {
+        self.hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+fn sha(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+/// `chunk` written alone (a model of it only): its bytes.
+fn alone(chunk: Chunk) -> Vec<u8> {
+    Model { chunks: vec![chunk] }.to_bytes().unwrap_or_default()
+}
+
+/// A path as the game finds it: `\`, lowercase (Storm's names have no
+/// case).
+pub fn game_path(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Every part of `m`, its exact and its coarse hashes.
+pub fn parts(m: &Model) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut push = |kind: &str, index: usize, hash: [u8; 32]| out.push(Part { kind: kind.into(), index, hash });
+    let mut skeleton: Vec<Chunk> = Vec::new();
+    for c in &m.chunks {
+        match c {
+            Chunk::Version(_) | Chunk::Info(_) => {}
+            Chunk::Sequences(v) => {
+                for (i, s) in v.iter().enumerate() {
+                    push("sequence", i, sha(&[&alone(Chunk::Sequences(vec![s.clone()]))]));
+                    let name = s.name.text().to_ascii_lowercase();
+                    let length = s.end.wrapping_sub(s.start);
+                    push("sequence_shape", i, sha(&[name.as_bytes(), &length.to_le_bytes()]));
+                }
+            }
+            Chunk::GlobalSequences(v) => push("global_sequences", 0, sha(&[&alone(Chunk::GlobalSequences(v.clone()))])),
+            Chunk::Materials(v) => v.iter().enumerate().for_each(|(i, x)| push("material", i, sha(&[&alone(Chunk::Materials(vec![x.clone()]))]))),
+            Chunk::Textures(v) => {
+                for (i, t) in v.iter().enumerate() {
+                    let path = game_path(&t.path.text());
+                    push("texture", i, sha(&[&t.replaceable_id.to_le_bytes(), &t.flags.to_le_bytes(), path.as_bytes()]));
+                }
+            }
+            Chunk::Geosets(v) => {
+                for (i, g) in v.iter().enumerate() {
+                    push("geoset", i, sha(&[&alone(Chunk::Geosets(vec![g.clone()]))]));
+                    // Its vertex count and its box to a unit.
+                    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                    for p in &g.vertices {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(p[k]);
+                            hi[k] = hi[k].max(p[k]);
+                        }
+                    }
+                    let mut shape = (g.vertices.len() as u32).to_le_bytes().to_vec();
+                    if !g.vertices.is_empty() {
+                        for v in lo.iter().chain(&hi) {
+                            shape.extend((v.round() as i32).to_le_bytes());
+                        }
+                    }
+                    push("geoset_shape", i, sha(&[&shape]));
+                }
+            }
+            Chunk::GeosetAnimations(v) => v.iter().enumerate().for_each(|(i, x)| push("geoset_animation", i, sha(&[&alone(Chunk::GeosetAnimations(vec![x.clone()]))]))),
+            Chunk::Emitters2(v) => v.iter().enumerate().for_each(|(i, x)| push("emitter2", i, sha(&[&alone(Chunk::Emitters2(vec![x.clone()]))]))),
+            Chunk::Lights(v) => v.iter().enumerate().for_each(|(i, x)| push("light", i, sha(&[&alone(Chunk::Lights(vec![x.clone()]))]))),
+            Chunk::Ribbons(v) => v.iter().enumerate().for_each(|(i, x)| push("ribbon", i, sha(&[&alone(Chunk::Ribbons(vec![x.clone()]))]))),
+            // The bones, helpers and pivots: one tree.
+            Chunk::Bones(_) | Chunk::Helpers(_) | Chunk::Pivots(_) => skeleton.push(c.clone()),
+            Chunk::Other { tag, data } => {
+                let kind = String::from_utf8_lossy(tag).to_ascii_lowercase();
+                match node_items(tag, data) {
+                    Some(items) => items.iter().enumerate().for_each(|(i, (a, b, _))| push(&kind, i, sha(&[tag, &data[*a..*b]]))),
+                    None => push(&kind, 0, sha(&[tag, data])),
+                }
+            }
+        }
+    }
+    if !skeleton.is_empty() {
+        push("skeleton", 0, sha(&[&Model { chunks: skeleton }.to_bytes().unwrap_or_default()]));
+    }
+    out
+}
+
+/// A file a model names: a texture (by its index in `TEXS`) or a particle
+/// emitter's model (`PREM`, by its index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Texture(usize),
+    EmitterModel(usize),
+}
+
+/// Where a `PREM` item's path is: its node, then 16 bytes, then 260.
+fn prem_paths(data: &[u8]) -> Vec<usize> {
+    let Some(items) = node_items(b"PREM", data) else { return Vec::new() };
+    items
+        .iter()
+        .filter_map(|&(_, end, node)| {
+            let size = u32::from_le_bytes(data.get(node..node + 4)?.try_into().ok()?) as usize;
+            let at = node + size + 16;
+            (at + 260 <= end).then_some(at)
+        })
+        .collect()
+}
+
+/// Every file `m` names (none for a replaceable texture or an empty
+/// path), as written.
+pub fn files(m: &Model) -> Vec<(Named, String)> {
+    let mut out: Vec<(Named, String)> = m.textures().iter().enumerate().map(|(i, t)| (Named::Texture(i), t.path.text())).filter(|(_, p)| !p.is_empty()).collect();
+    for c in &m.chunks {
+        if let Chunk::Other { tag, data } = c
+            && tag == b"PREM"
+        {
+            for (i, at) in prem_paths(data).into_iter().enumerate() {
+                let p = Fixed(data[at..at + 260].to_vec()).text();
+                if !p.is_empty() {
+                    out.push((Named::EmitterModel(i), p));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each file `m` names that `to` gives a new name for renamed (a texture,
+/// an emitter's model): how many.
+pub fn rewrite(m: &mut Model, mut to: impl FnMut(Named, &str) -> Option<String>) -> usize {
+    let mut n = 0;
+    for c in &mut m.chunks {
+        match c {
+            Chunk::Textures(v) => {
+                for (i, t) in v.iter_mut().enumerate() {
+                    let p = t.path.text();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    if let Some(new) = to(Named::Texture(i), &p) {
+                        t.path = Fixed::new(&new, t.path.0.len());
+                        n += 1;
+                    }
+                }
+            }
+            Chunk::Other { tag, data } if tag == b"PREM" => {
+                for (i, at) in prem_paths(data).into_iter().enumerate() {
+                    let p = Fixed(data[at..at + 260].to_vec()).text();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    if let Some(new) = to(Named::EmitterModel(i), &p) {
+                        data[at..at + 260].copy_from_slice(&Fixed::new(&new, 260).0);
+                        n += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
+/// How alike two models are: the parts they share of the parts either
+/// has (0 to 1, each part counted once by its hash).
+pub fn alike(a: &[Part], b: &[Part]) -> f64 {
+    use std::collections::HashSet;
+    let (x, y): (HashSet<_>, HashSet<_>) = (a.iter().map(|p| p.hash).collect(), b.iter().map(|p| p.hash).collect());
+    let all = x.union(&y).count();
+    if all == 0 { 1.0 } else { x.intersection(&y).count() as f64 / all as f64 }
+}
+
+#[cfg(test)]
+#[path = "parts.test.rs"]
+mod tests;

@@ -11,6 +11,7 @@ use parser_rs::bin::{BinError, BinResult, Reader, Writer};
 pub mod convert;
 pub mod edit;
 pub mod mdl;
+pub mod parts;
 
 /// The versions known: 800 (Reign of Chaos, The Frozen Throne), 900 and
 /// 1000 (Reforged's first: a material's shader name, a layer's emissive
@@ -586,7 +587,7 @@ fn write_node(n: &Node, w: &mut Writer) {
 /// `CORN` each after its size; `EVTS`, `CLID` a node and what follows):
 /// each item's start, end and its node's start; `None` for another chunk,
 /// or when they don't read so.
-fn node_items(tag: &[u8; 4], data: &[u8]) -> Option<Vec<(usize, usize, usize)>> {
+pub(crate) fn node_items(tag: &[u8; 4], data: &[u8]) -> Option<Vec<(usize, usize, usize)>> {
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let mut out = Vec::new();
     let mut at = 0;

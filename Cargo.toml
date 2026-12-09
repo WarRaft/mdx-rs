@@ -15,6 +15,8 @@ path = "src/lib.rs"
 
 [dependencies]
 parser-rs = { path = "../parser-rs" }
+# The asset store's hashes (`parts`).
+sha2 = "0.10"
 # Operations as JSON (`edit::json`): the MCP tool's and the model viewer's.
 serde_json = { version = "1", optional = true }
 

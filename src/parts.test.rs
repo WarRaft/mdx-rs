@@ -1,0 +1,69 @@
+use super::*;
+
+/// The model of `mdl` text.
+fn model(text: &str) -> Model {
+    crate::mdl::parse(text.as_bytes()).unwrap()
+}
+
+const BOX: &str = "Version {\n\tFormatVersion 800,\n}\nModel \"Box\" {\n\tBlendTime 150,\n}\nSequences 1 {\n\tAnim \"Stand\" {\n\t\tInterval { 0, 1000 },\n\t}\n}\nTextures 2 {\n\tBitmap {\n\t\tImage \"Units\\Orc\\Box.blp\",\n\t}\n\tBitmap {\n\t\tImage \"\",\n\t\tReplaceableId 1,\n\t}\n}\nMaterials 1 {\n\tMaterial {\n\t\tLayer {\n\t\t\tFilterMode None,\n\t\t\tstatic TextureID 0,\n\t\t}\n\t}\n}\n";
+
+/// The same model from MDL and from its MDX: the same parts; a texture's
+/// path in another case and with `/`: the same part.
+#[test]
+fn parts_of_text_and_binary() {
+    let m = model(BOX);
+    let again = crate::parse(&m.to_bytes().unwrap()).unwrap();
+    assert_eq!(parts(&m), parts(&again));
+    let other = model(&BOX.replace("Units\\\\Orc\\\\Box.blp", "units/orc/BOX.blp"));
+    assert_eq!(parts(&m), parts(&other));
+    assert!(parts(&m).iter().any(|p| p.kind == "sequence_shape"));
+}
+
+/// Its texture renamed: one part changed of the rest kept, the
+/// replaceable one left.
+#[test]
+fn rewritten_texture() {
+    let m = model(BOX);
+    assert_eq!(files(&m), vec![(Named::Texture(0), "Units\\Orc\\Box.blp".to_string())]);
+    let mut r = m.clone();
+    let n = rewrite(&mut r, |_, p| Some(format!("{}.blp", p.len())));
+    assert_eq!(n, 1);
+    assert_eq!(files(&r), vec![(Named::Texture(0), "17.blp".to_string())]);
+    let (a, b) = (parts(&m), parts(&r));
+    let changed = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert_eq!(changed, 1);
+    assert!(alike(&a, &b) > 0.5 && alike(&a, &b) < 1.0);
+    let back = crate::parse(&r.to_bytes().unwrap()).unwrap();
+    assert_eq!(files(&back), files(&r));
+}
+
+/// Every 1.26a model (`MDX_GAME`): its parts made, every file it names
+/// renamed and read back so, the rest of its parts the same.
+#[test]
+#[ignore]
+fn corpus() {
+    let Some(game) = std::env::var_os("MDX_GAME") else { return };
+    let (mut models, mut named, mut emitters) = (0, 0, 0);
+    for name in ["War3.mpq", "War3x.mpq", "War3Patch.mpq"] {
+        let Ok(archive) = storm_rs::MpqArchive::open(std::path::Path::new(&game).join(name)) else { continue };
+        for file in archive.list_files().into_iter().filter(|f| f.to_ascii_lowercase().ends_with(".mdx")) {
+            let Ok(bytes) = archive.read_file(&file) else { continue };
+            let m = crate::parse(&bytes).unwrap();
+            models += 1;
+            let before = parts(&m);
+            let mut r = m.clone();
+            let n = rewrite(&mut r, |_, p| Some(format!("{:064x}.{}", p.len(), if p.to_ascii_lowercase().ends_with(".mdl") || p.to_ascii_lowercase().ends_with(".mdx") { "mdx" } else { "blp" })));
+            named += n;
+            emitters += files(&m).iter().filter(|(k, _)| matches!(k, Named::EmitterModel(_))).count();
+            assert_eq!(n, files(&m).len(), "{file}");
+            let back = crate::parse(&r.to_bytes().unwrap()).unwrap();
+            assert_eq!(files(&back), files(&r), "{file}");
+            let after = parts(&back);
+            let renamed_kinds = ["texture", "prem"];
+            assert!(before.iter().zip(&after).all(|(a, b)| a == b || renamed_kinds.contains(&a.kind.as_str())), "{file}");
+            assert_eq!(before.len(), after.len(), "{file}");
+        }
+    }
+    eprintln!("{models} models, {named} files named ({emitters} emitters' models)");
+    assert!(models > 3000);
+}

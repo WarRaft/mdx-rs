@@ -14,7 +14,8 @@ use `edit`.
   `parse_file`, `semantic_tokens`), `mdl.write.rs` (`to_mdl`),
   `convert.rs` (`to_classic`, `to_reforged`), `edit.rs` (`apply`),
   `edit.json.rs` (feature `json`: ops from JSON, wc3-mcp's `mdx_edit`
-  names), `main.rs`.
+  names), `parts.rs` (the asset store's: `parts`, `files`, `rewrite`,
+  `alike`), `main.rs`.
 - **Build / test:** `cargo test`; `MDX_GAME=<game folder> cargo test
   --release corpus -- --ignored` (every `.mdx` in War3.mpq, War3x.mpq,
   War3Patch.mpq); `CASC_GAME` (Reforged storage), `WAR3_EXTRACT`,
@@ -26,6 +27,16 @@ use `edit`.
   classic), Waric (`MDLX_GetAnimatedColor`).
 
 ## Rules
+
+- **A model's parts are hashed apart** (`parts`, the asset store's
+  "like this": website-rs README "Asset store"): each item's MDX bytes
+  written alone (a geoset, a material, a sequence, a texture by its path
+  without case or `/`, an item of a chunk kept as bytes; bones, helpers
+  and pivots one `skeleton`), so MDL and MDX give the same; coarse ones
+  beside (`geoset_shape`: vertex count and box to a unit,
+  `sequence_shape`: name and length). `files`/`rewrite`: the textures'
+  paths and particle emitters' (`PREM`) models'. Checked on every 1.26a
+  model (`parts::tests::corpus`: 3320, 8465 names).
 
 - **Byte for byte:** every 1.26a model (3320) reads and writes back; every
   model of 1.26a and of a Reforged install (3.0.1: 15090, versions
