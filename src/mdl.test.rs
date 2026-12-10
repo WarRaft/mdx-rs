@@ -534,3 +534,18 @@ fn what_the_text_once_lost_is_kept() {
         assert_eq!(to_mdx(text.as_bytes()).unwrap(), bytes, "version {version}: {text}");
     }
 }
+
+/// A layer's filter mode without a name (a tool's leavings: Edemium's
+/// BlackHole.mdx has 12257548; the game reads any, 0x6F7A85C0): its
+/// number in the text, the same bytes back.
+#[test]
+fn a_filter_mode_without_a_name_is_its_number() {
+    let text = BOX.replacen("FilterMode Additive,", "FilterMode 12257548,", 1);
+    assert_ne!(text, BOX, "BOX has a layer");
+    let bytes = to_mdx(text.as_bytes()).unwrap();
+    let m = crate::parse(&bytes).unwrap();
+    let back = to_mdl(&m).unwrap();
+    assert!(back.contains("FilterMode 12257548,"), "{back}");
+    assert_eq!(to_mdx(back.as_bytes()).unwrap(), bytes);
+    assert!(to_mdx(BOX.replacen("FilterMode Additive,", "FilterMode Glow,", 1).as_bytes()).is_err());
+}

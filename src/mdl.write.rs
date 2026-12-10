@@ -852,7 +852,9 @@ impl W {
             textures.push((texture, 0, None));
         }
         self.line(2, "Layer {");
-        let mode = ["None", "Transparent", "Blend", "Additive", "AddAlpha", "Modulate", "Modulate2x"].get(filter as usize).ok_or(format!("a filter mode {filter}"))?;
+        // One without a name: its number (the game reads any as it is,
+        // 0x6F7A85C0; a model made by a tool may have one).
+        let mode = ["None", "Transparent", "Blend", "Additive", "AddAlpha", "Modulate", "Modulate2x"].get(filter as usize).map_or(filter.to_string(), |m| m.to_string());
         self.line(3, &format!("FilterMode {mode},"));
         if let Some(s) = shader {
             self.line(3, &format!("Shader \"{}\",", super::shader_name(s)));

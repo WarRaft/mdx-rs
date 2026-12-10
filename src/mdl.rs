@@ -818,7 +818,9 @@ impl<'a> P<'a> {
                         "AddAlpha" => 4,
                         "Modulate" => 5,
                         "Modulate2x" => 6,
-                        other => return Err(MdlError { line: m.line, message: format!("no filter mode `{other}`") }),
+                        // One without a name (a file's own value: the game
+                        // reads any, 0x6F7A85C0), as its number.
+                        other => other.parse().map_err(|_| MdlError { line: m.line, message: format!("no filter mode `{other}`") })?,
                     }
                 }
                 "Unshaded" => l.shading |= 1,

@@ -140,6 +140,10 @@ Every `.mdl` at hand reads (Castle Revival's 30) and writes back.
   (`FilterMode Blend,`) or a lone flag (`Unshaded,`, `Hermite,`); `static`
   keyword; value words enum members; numbers, strings, `//` comments.
 
+- **A layer's filter mode without a name** (above 6: a tool's leavings,
+  Edemium's BlackHole.mdx has 12257548; the game reads any as it is,
+  0x6F7A85C0): its number, `FilterMode 12257548,`, read back so.
+
 ## Reference: conversion
 
 - **`to_classic`** (900+ → 800, as WhiteoutFlakes' and Retera's Save As):
