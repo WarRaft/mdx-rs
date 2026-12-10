@@ -549,3 +549,39 @@ fn a_filter_mode_without_a_name_is_its_number() {
     assert_eq!(to_mdx(back.as_bytes()).unwrap(), bytes);
     assert!(to_mdx(BOX.replacen("FilterMode Additive,", "FilterMode Glow,", 1).as_bytes()).is_err());
 }
+
+/// A chunk no section is for: its bytes in hex, back in its place (in
+/// the middle here, after `MODL`).
+#[test]
+fn a_chunk_no_section_is_for_keeps_its_bytes_and_place() {
+    let bytes = to_mdx(BOX.as_bytes()).unwrap();
+    // After MAGIC, VERS (4 + 4 + 4) and MODL (its size at 16).
+    let modl_end = 16 + 8 + u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16..20], b"MODL");
+    let mut with = bytes[..modl_end].to_vec();
+    with.extend(b"MDVI");
+    with.extend(40u32.to_le_bytes());
+    with.extend((0..40u8).collect::<Vec<_>>());
+    with.extend(&bytes[modl_end..]);
+    let text = to_mdl(&crate::parse(&with).unwrap()).unwrap();
+    assert!(text.contains("Chunk \"MDVI\" {\n\t\"000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F\","), "{text}");
+    assert_eq!(to_mdx(text.as_bytes()).unwrap(), with);
+}
+
+/// A light's kind and a collision shape as the game reads them: a kind
+/// without a name its number; the game's 3 two numbers (Edemium's
+/// Glow.mdx), a vertex of x and y.
+#[test]
+fn a_light_kind_without_a_name_and_the_game_s_collision_shapes() {
+    let extra = "Light \"L\" {\n\tObjectId 9,\n\tLightType 512,\n}\nCollisionShape \"C\" {\n\tObjectId 10,\n\tCylinder,\n\tVertices 1 {\n\t\t{ 100, 50 },\n\t}\n}\nCollisionShape \"P\" {\n\tObjectId 11,\n\tPlane,\n\tVertices 2 {\n\t\t{ 1, 2, 3 },\n\t\t{ 4, 5 },\n\t}\n}\n";
+    let bytes = to_mdx(format!("{BOX}{extra}").as_bytes()).unwrap();
+    let m = crate::parse(&bytes).unwrap();
+    let shapes: Vec<_> = m.extras().into_iter().filter_map(|e| match e.kind {
+        crate::ExtraKind::Collision { shape, vertices, .. } => Some((shape, vertices)),
+        _ => None,
+    }).collect();
+    assert_eq!(shapes, vec![(3, vec![[100.0, 50.0, 0.0]]), (1, vec![[1.0, 2.0, 3.0], [4.0, 5.0, 0.0]])]);
+    let back = to_mdl(&m).unwrap();
+    assert!(back.contains("LightType 512,") && back.contains("{ 100, 50 },"), "{back}");
+    assert_eq!(to_mdx(back.as_bytes()).unwrap(), bytes);
+}

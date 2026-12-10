@@ -493,8 +493,28 @@ pub enum ExtraKind {
     /// `UBRx` a splat ...) at its frames.
     Event { frames: Vec<u32>, global_sequence: i32 },
     /// `CLID`: a collision shape: 0 box (two corners), 1 plane, 2 sphere
-    /// (its middle, a radius), 3 cylinder (two ends, a radius).
+    /// (its middle, a radius), 3 cylinder (two ends, a radius); in the
+    /// game's version (800) as it reads them ([`collision_layout`]): a
+    /// vertex of x and y alone with its z 0.
     Collision { shape: u32, vertices: Vec<[f32; 3]>, radius: f32 },
+}
+
+/// What follows a collision shape's kind: (whole vertices, one more of x
+/// and y alone, a radius). The game (1.26, 0x6F793950) reads, by kind: 0
+/// two vertices; 1 one and the next one's x and y; 2 one and a radius; 3
+/// a vertex's x and y; any other nothing. Edemium's Glow.mdx has a 3 of
+/// two numbers. Reforged's (above 800): 0 and 1 two vertices, 2 one and
+/// a radius, 3 two and a radius.
+pub fn collision_layout(version: u32, shape: u32) -> (usize, bool, bool) {
+    match (version <= 800, shape) {
+        (_, 0) => (2, false, false),
+        (true, 1) => (1, true, false),
+        (_, 2) => (1, false, true),
+        (true, 3) => (0, true, false),
+        (false, 1) => (2, false, false),
+        (false, 3) => (2, false, true),
+        _ => (0, false, false),
+    }
 }
 
 /// `ATCH`: an attachment point, as it reads and writes back: its node, the
@@ -1120,12 +1140,15 @@ impl Model {
                         while !r.is_empty() {
                             let node = read_node(&mut r)?;
                             let shape = r.u32()?;
-                            let count = if shape == 2 { 1 } else { 2 };
+                            let (whole, part, has_radius) = collision_layout(self.version(), shape);
                             let mut vertices = Vec::new();
-                            for _ in 0..count {
+                            for _ in 0..whole {
                                 vertices.push([r.f32()?, r.f32()?, r.f32()?]);
                             }
-                            let radius = if shape == 2 || shape == 3 { r.f32()? } else { 0.0 };
+                            if part {
+                                vertices.push([r.f32()?, r.f32()?, 0.0]);
+                            }
+                            let radius = if has_radius { r.f32()? } else { 0.0 };
                             out.push(Extra { node, kind: ExtraKind::Collision { shape, vertices, radius } });
                         }
                     }

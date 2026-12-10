@@ -220,6 +220,12 @@ const NODE_FLAGS: [(&str, u32); 11] = [
 ];
 
 /// The chunks in the order they're written; a section adds to its own.
+/// The chunks a section is for (the others: `Chunk "MDVI" { "0100…", }`).
+pub(crate) const KNOWN: [&[u8; 4]; 24] = [
+    b"VERS", b"MODL", b"SEQS", b"GLBS", b"MTLS", b"TEXS", b"TXAN", b"GEOS", b"GEOA", b"BONE", b"LITE", b"HELP", b"ATCH", b"PIVT", b"PREM",
+    b"PRE2", b"CORN", b"RIBB", b"CAMS", b"EVTS", b"CLID", b"FAFX", b"BPOS", b"DILG",
+];
+
 const ORDER: [&[u8; 4]; 23] = [
     b"VERS", b"MODL", b"SEQS", b"GLBS", b"MTLS", b"TEXS", b"TXAN", b"GEOS", b"GEOA", b"BONE", b"LITE", b"HELP", b"ATCH", b"PIVT", b"PREM",
     b"PRE2", b"CORN", b"RIBB", b"CAMS", b"EVTS", b"CLID", b"FAFX", b"BPOS",
@@ -325,6 +331,17 @@ impl<'a> P<'a> {
             };
             let bytes = tail_bytes(tail).map_err(|m| MdlError { line: t.line, message: m })?;
             out.extend(bytes.into_iter().map(crate::tail_char));
+        }
+        Ok(out)
+    }
+
+    /// `{ 1, 2, 3 }`: as many numbers as there are.
+    fn numbers(&mut self) -> R<Vec<f32>> {
+        self.expect("{")?;
+        let mut out = Vec::new();
+        while !self.is("}") {
+            out.push(self.f32()?);
+            self.is(",");
         }
         Ok(out)
     }
@@ -497,6 +514,8 @@ impl<'a> P<'a> {
 
     fn model(&mut self) -> R<Vec<u8>> {
         let mut chunks: Vec<([u8; 4], Writer)> = Vec::new();
+        // A `Chunk`'s tag and the chunk before it in the text.
+        let mut after: Vec<([u8; 4], Option<[u8; 4]>)> = Vec::new();
         let chunk = |chunks: &mut Vec<([u8; 4], Writer)>, tag: &[u8; 4]| -> usize {
             match chunks.iter().position(|(t, _)| t == tag) {
                 Some(i) => i,
@@ -524,6 +543,27 @@ impl<'a> P<'a> {
         while self.at < self.t.len() {
             let t = self.next()?;
             // `EmptyChunk "PREM",`: a chunk with nothing in it, kept in its place.
+            // `Chunk "MDVI" { "0100…", }`: a chunk no section is for, its
+            // bytes; after the chunk before it in the text.
+            if t.text == "Chunk" {
+                let line = t.line;
+                let name = self.string()?;
+                let tag: [u8; 4] = name.as_bytes().try_into().map_err(|_| MdlError { line, message: format!("`Chunk \"{name}\"`: a chunk's four letters expected") })?;
+                let i = chunk(&mut chunks, &tag);
+                after.push((tag, chunks.get(i.wrapping_sub(1)).map(|c| c.0)));
+                self.expect("{")?;
+                while self.more()? {
+                    let t = self.next()?;
+                    let hex = t.text.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|s| t.text.len() >= 2 && s.len() % 2 == 0);
+                    let bytes = hex.and_then(|h| (0..h.len()).step_by(2).map(|k| u8::from_str_radix(&h[k..k + 2], 16).ok()).collect::<Option<Vec<u8>>>());
+                    let Some(bytes) = bytes else {
+                        return Err(MdlError { line: t.line, message: format!("a chunk's bytes in hex, in quotes, expected, `{}` found", t.text) });
+                    };
+                    chunks[i].1.bytes(&bytes);
+                    self.is(",");
+                }
+                continue;
+            }
             if t.text == "EmptyChunk" {
                 let line = t.line;
                 let name = self.string()?;
@@ -588,7 +628,22 @@ impl<'a> P<'a> {
         }
         let mut out = Writer::new();
         out.bytes(&crate::MAGIC);
-        let rank = |t: &[u8; 4]| ORDER.iter().position(|o| *o == t).unwrap_or(ORDER.len());
+        // A known chunk by ORDER; one no section is for right after the
+        // chunk before it in the text (the last, none before it).
+        let known = |t: &[u8; 4]| ORDER.iter().position(|o| *o == t);
+        let rank = |t: &[u8; 4]| -> (usize, usize) {
+            let mut t = *t;
+            for depth in 1..=after.len() + 1 {
+                if let Some(r) = known(&t) {
+                    return (r, depth);
+                }
+                match after.iter().find(|(u, _)| *u == t) {
+                    Some((_, Some(before))) => t = *before,
+                    _ => return (if depth == 1 { ORDER.len() } else { 0 }, depth),
+                }
+            }
+            (ORDER.len(), 0)
+        };
         chunks.sort_by_key(|(t, _)| rank(t));
         for (tag, w) in chunks {
             out.bytes(&tag);
@@ -1108,6 +1163,10 @@ impl<'a> P<'a> {
                     kind = 2;
                     None
                 }
+                "LightType" => {
+                    kind = self.u32()?;
+                    None
+                }
                 "ShadowCasting" => {
                     shadows = 1;
                     None
@@ -1567,16 +1626,24 @@ impl<'a> P<'a> {
                 "Plane" => shape = 1,
                 "Sphere" => shape = 2,
                 "Cylinder" => shape = 3,
-                "Vertices" => vertices = self.list(Self::vec::<3>)?,
+                "ShapeType" => shape = self.u32()?,
+                // A vertex of three numbers, or of x and y (the game's
+                // version: `collision_layout`).
+                "Vertices" => vertices = self.list(Self::numbers)?,
                 "BoundsRadius" => radius = self.f32()?,
                 _ => return self.unknown("CollisionShape", t),
             }
         }
-        vertices.resize(if shape == 2 { 1 } else { 2 }, [0.0; 3]);
+        let (whole, part, has_radius) = crate::collision_layout(self.version, shape);
         self.write_node(&n, w);
         w.u32(shape);
-        vertices.iter().flatten().for_each(|v| w.f32(*v));
-        if shape == 2 || shape == 3 {
+        for i in 0..whole + part as usize {
+            let v = vertices.get(i).cloned().unwrap_or_default();
+            for k in 0..if i < whole { 3 } else { 2 } {
+                w.f32(v.get(k).copied().unwrap_or(0.0));
+            }
+        }
+        if has_radius {
             w.f32(radius);
         }
         Ok(())

@@ -140,6 +140,17 @@ Every `.mdl` at hand reads (Castle Revival's 30) and writes back.
   (`FilterMode Blend,`) or a lone flag (`Unshaded,`, `Hermite,`); `static`
   keyword; value words enum members; numbers, strings, `//` comments.
 
+- **A chunk no section is for** (a tool's: Edemium's CrusaderSword.mdx has
+  `MDVI`; the game skips one with a warning, 0x6F78EFDE): `Chunk "MDVI" {
+  "0100…", }`, its bytes in hex, 32 a line; written back right after the
+  chunk before it in the text.
+- **A light's kind without a name** (Edemium's LaserStrike.mdx has 512,
+  the light node's flag; the game keeps any, 0x6F7A15CD): `LightType 512,`.
+- **Collision shapes as the game reads them** (`collision_layout`; 1.26's
+  0x6F793950): in version 800, 1 a vertex and the next one's x and y, 3 a
+  vertex's x and y alone (Edemium's Glow.mdx), written `{ 100, 100 }`; a
+  kind without a name `ShapeType n,`. Reforged's as they were (1 two
+  vertices, 3 two and a radius).
 - **A layer's filter mode without a name** (above 6: a tool's leavings,
   Edemium's BlackHole.mdx has 12257548; the game reads any as it is,
   0x6F7A85C0): its number, `FilterMode 12257548,`, read back so. Drawn as none

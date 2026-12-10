@@ -47,6 +47,17 @@ fn write(version: u32, bytes: &[u8]) -> Result<String, (String, usize)> {
             }
             continue;
         }
+        // A chunk no section is for (a tool's: Edemium's CrusaderSword.mdx
+        // has `MDVI`; the game skips one, 0x6F78EFDE): its bytes, in its
+        // place.
+        if !super::KNOWN.contains(&&tag) && tag.iter().all(u8::is_ascii_alphanumeric) {
+            w.line(0, &format!("Chunk \"{}\" {{", show(&tag)));
+            for line in data.chunks(32) {
+                w.line(1, &format!("\"{}\",", line.iter().map(|b| format!("{b:02X}")).collect::<String>()));
+            }
+            w.line(0, "}");
+            continue;
+        }
         let mut c = Reader::new(data);
         w.chunk(&tag, &mut c).map_err(|e| match e.split_once(AT) {
             // A byte the error names, in the chunk: in the file.
@@ -479,7 +490,13 @@ impl W {
                     )?;
                     self.line(0, &format!("Light \"{}\" {{", n.name));
                     self.node_fields(&n, 0x200)?;
-                    self.line(1, &format!("{},", ["Omnidirectional", "Directional", "Ambient"].get(kind as usize).ok_or(format!("a light of kind {kind}"))?));
+                    // A kind without a name (a tool's: Edemium's
+                    // LaserStrike.mdx has 512, the light node's flag; the
+                    // game keeps any, 0x6F7A15CD): its number.
+                    match ["Omnidirectional", "Directional", "Ambient"].get(kind as usize) {
+                        Some(word) => self.line(1, &format!("{word},")),
+                        None => self.line(1, &format!("LightType {kind},")),
+                    }
                     if shadows == 1 {
                         self.line(1, "ShadowCasting,");
                     } else if shadows != 0 {
@@ -730,17 +747,25 @@ impl W {
                 while !r.is_empty() {
                     let n = Self::node(r)?;
                     let shape = b(r.u32())?;
-                    let word = ["Box", "Plane", "Sphere", "Cylinder"].get(shape as usize).ok_or(format!("a collision shape {shape}"))?;
-                    let count = if shape == 2 { 1 } else { 2 };
-                    let mut vertices = Vec::new();
-                    for _ in 0..count {
-                        vertices.push([b(r.f32())?, b(r.f32())?, b(r.f32())?]);
+                    // As the game reads them (`collision_layout`): a vertex
+                    // of x and y alone written so, `{ 100, 100 }`; a kind
+                    // without a name, its number.
+                    let (whole, part, has_radius) = crate::collision_layout(self.version, shape);
+                    let mut vertices: Vec<Vec<f32>> = Vec::new();
+                    for _ in 0..whole {
+                        vertices.push(vec![b(r.f32())?, b(r.f32())?, b(r.f32())?]);
                     }
-                    let radius = if shape == 2 || shape == 3 { Some(b(r.f32())?) } else { None };
+                    if part {
+                        vertices.push(vec![b(r.f32())?, b(r.f32())?]);
+                    }
+                    let radius = if has_radius { Some(b(r.f32())?) } else { None };
                     self.line(0, &format!("CollisionShape \"{}\" {{", n.name));
                     self.node_fields(&n, 0x2000)?;
-                    self.line(1, &format!("{word},"));
-                    self.line(1, &format!("Vertices {count} {{"));
+                    match ["Box", "Plane", "Sphere", "Cylinder"].get(shape as usize) {
+                        Some(word) => self.line(1, &format!("{word},")),
+                        None => self.line(1, &format!("ShapeType {shape},")),
+                    }
+                    self.line(1, &format!("Vertices {} {{", vertices.len()));
                     for p in &vertices {
                         self.line(2, &format!("{},", vec(p)));
                     }
