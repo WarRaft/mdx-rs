@@ -12,6 +12,7 @@ pub mod convert;
 pub mod edit;
 pub mod mdl;
 pub mod parts;
+pub mod view;
 
 /// The versions known: 800 (Reign of Chaos, The Frozen Throne), 900 and
 /// 1000 (Reforged's first: a material's shader name, a layer's emissive

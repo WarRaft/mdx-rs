@@ -15,7 +15,10 @@ use `edit`.
   `convert.rs` (`to_classic`, `to_reforged`), `edit.rs` (`apply`),
   `edit.json.rs` (feature `json`: ops from JSON, wc3-mcp's `mdx_edit`
   names), `parts.rs` (the asset store's: `parts`, `files`, `rewrite`,
-  `alike`), `main.rs`.
+  `alike`), `view.rs` (a model as a page draws it: `draw`, `only`,
+  `still`, `encode_objects`, the wc3-rs editor's `OBJECTS` body;
+  `view.anim.rs` its animation baked, `view.particles.rs`; the editor
+  and WarRaft's viewer share it), `main.rs`.
 - **Build / test:** `cargo test`; `MDX_GAME=<game folder> cargo test
   --release corpus -- --ignored` (every `.mdx` in War3.mpq, War3x.mpq,
   War3Patch.mpq); `CASC_GAME` (Reforged storage), `WAR3_EXTRACT`,
