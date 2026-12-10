@@ -16,6 +16,10 @@ pub mod anim;
 #[path = "view.particles.rs"]
 pub mod particles;
 
+#[cfg(test)]
+#[path = "view.test.rs"]
+mod tests;
+
 /// A texture a layer is drawn with.
 pub mod texture {
     /// The player's colour (replaceable 1).
@@ -28,6 +32,10 @@ pub mod texture {
 pub struct Layer {
     /// An index into [`Objects::textures`], or [`texture`]'s.
     pub texture: i32,
+    /// The file's filter mode (0 none ... 6 modulate 2x), one without a
+    /// name (above 6) as none: the game draws it so (0x6F5103F0 turns a
+    /// layer's mode into its own: 0, 1, 2, 3 and 4 both additive, 5, 6;
+    /// any other 0, opaque).
     pub filter_mode: u32,
     pub shading: u32,
     pub alpha: f32,
@@ -183,7 +191,7 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
                         let diffuse = if hd { slot(0) } else { texs.get(l.diffuse(version) as usize).copied().unwrap_or(texture::NONE) };
                         Layer {
                             texture: diffuse,
-                            filter_mode: l.filter_mode,
+                            filter_mode: if l.filter_mode > 6 { 0 } else { l.filter_mode },
                             shading: l.shading,
                             alpha: l.alpha,
                             hd: slots.len() > 1,

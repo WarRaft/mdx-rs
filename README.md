@@ -142,7 +142,9 @@ Every `.mdl` at hand reads (Castle Revival's 30) and writes back.
 
 - **A layer's filter mode without a name** (above 6: a tool's leavings,
   Edemium's BlackHole.mdx has 12257548; the game reads any as it is,
-  0x6F7A85C0): its number, `FilterMode 12257548,`, read back so.
+  0x6F7A85C0): its number, `FilterMode 12257548,`, read back so. Drawn as none
+  (`view`): 0x6F5103F0 turns a layer's mode into the game's own (0, 1,
+  2, 3, 3, 4, 5: additive and add alpha the same), any other into 0.
 
 ## Reference: conversion
 
