@@ -141,6 +141,8 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
     let slots = anim::Skeleton::of(&m).slots;
     let version = m.version();
     let texanims = m.texture_animations().len();
+    // Those whose alpha changes: each its own after the texture animations.
+    let fading = if model.anim.is_some() { anim::fading_layers(&m) } else { Vec::new() };
     let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     // A geoset hidden all through Stand (its alpha 0 in every frame
     // baked, or at its start when nothing is): not drawn.
@@ -172,7 +174,9 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
             .map(|mat| {
                 mat.layers
                     .iter()
-                    .map(|l| {
+                    .enumerate()
+                    .map(|(li, l)| {
+                        let fades = fading.iter().position(|f| f.material == g.material_id as usize && f.layer == li);
                         let slots = l.textures(version).unwrap_or_default();
                         let hd = slots.len() > 1;
                         // A replaceable texture of an HD layer (a tree's):
@@ -193,14 +197,14 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
                             texture: diffuse,
                             filter_mode: if l.filter_mode > 6 { 0 } else { l.filter_mode },
                             shading: l.shading,
-                            alpha: l.alpha,
+                            alpha: if fades.is_some() { 1.0 } else { l.alpha },
                             hd: slots.len() > 1,
                             normal: slot(1),
                             orm: slot(2),
                             emissive: slot(3),
                             team: slot(4),
                             reflections: slot(5),
-                            texture_animation: if (l.texture_animation_id as usize) < texanims { l.texture_animation_id as i32 } else { -1 },
+                            texture_animation: if let Some(i) = fades { (texanims + i) as i32 } else if (l.texture_animation_id as usize) < texanims { l.texture_animation_id as i32 } else { -1 },
                             glow: !hd && m.textures().get(l.diffuse(version) as usize).is_some_and(|t| t.replaceable_id == 2),
                         }
                     })

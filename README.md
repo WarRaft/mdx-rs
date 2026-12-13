@@ -102,7 +102,9 @@ bytes, paths 260, zero-padded.
   bytes.
 - `extras`: attachments (`ATCH`: name, path, id), events (`EVTS`:
   frames), collision shapes (`CLID`: box, plane, sphere, cylinder; corners
-  or middle, radius); `cameras` (`CAMS`: position, target, fov, clips).
+  or middle, radius); `cameras` (`CAMS`: position, target, fov, clips),
+  `camera_tracks` (what moves them; `view::anim::camera`: where one is at
+  each frame).
 - `SKIN`: a byte per entry up to 1300, two from 1400; each vertex's four
   bones and weights.
 
@@ -151,6 +153,10 @@ Every `.mdl` at hand reads (Castle Revival's 30) and writes back.
   vertex's x and y alone (Edemium's Glow.mdx), written `{ 100, 100 }`; a
   kind without a name `ShapeType n,`. Reforged's as they were (1 two
   vertices, 3 two and a radius).
+- **Baked colours and alphas** (`view.anim.rs`): a layer's alpha track
+  (`KMTA`) goes as a texture animation of its own (`fading_layers`); a
+  geoset's colour track with no key in the animation is black, an
+  alpha's 1, as the game has them.
 - **A layer's filter mode without a name** (above 6: a tool's leavings,
   Edemium's BlackHole.mdx has 12257548; the game reads any as it is,
   0x6F7A85C0): its number, `FilterMode 12257548,`, read back so. Drawn as none

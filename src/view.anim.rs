@@ -32,7 +32,10 @@ pub struct Baked {
     /// colour and alpha, `geoset_colors`).
     pub geosets: u32,
     /// The model's texture animations: each two texels a frame after the
-    /// geosets' (`texture_transforms`).
+    /// geosets' (`texture_transforms`), the second's third number 0; then
+    /// the layers whose alpha has a track ([`fading_layers`]), each as a
+    /// texture animation (its own, else none), its alpha 1 less that
+    /// number.
     pub texanims: u32,
     pub frames: u32,
     pub fps: f32,
@@ -475,15 +478,18 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
     let geosets_animated = animations.iter().any(|a| a.alpha_track().is_some() || a.color_track().is_some() || a.alpha < 1.0 || a.flags & 2 != 0);
     let texanims = m.texture_animations();
     let texanims_move = texanims.iter().any(|t| t.translation.is_some() || t.rotation.is_some() || t.scaling.is_some());
-    let tracks_move = animations.iter().any(|a| a.alpha_track().is_some() || a.color_track().is_some()) || texanims_move;
-    if !sk.moves() && anchors.is_empty() && !geosets_animated && !texanims_move {
+    let fading = fading_layers(m);
+    let tracks_move = !fading.is_empty() || animations.iter().any(|a| a.alpha_track().is_some() || a.color_track().is_some()) || texanims_move;
+    if !sk.moves() && anchors.is_empty() && !geosets_animated && !texanims_move && fading.is_empty() {
         return None;
     }
     let tl = Timeline::of_rate(m, rate);
     let frames = if sk.moves() || tracks_move { tl.frames } else { 1 };
     let pivots = m.pivots();
     let geosets = m.geosets().len();
-    let row = sk.slots.len() * BONE + geosets * 4 + texanims.len() * 8;
+    // The layers' alphas after the texture animations, each as one.
+    let transforms = texanims.len() + fading.len();
+    let row = sk.slots.len() * BONE + geosets * 4 + transforms * 8;
     let mut matrices = vec![0.0f32; frames * row];
     for f in 0..frames {
         let world = sk.world_with(m, &tl, f, layers);
@@ -491,6 +497,16 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
         matrices[f * row + sk.slots.len() * BONE..][..geosets * 4].copy_from_slice(&colors);
         let uv = texture_transforms(&texanims, m.global_sequences(), &tl, f);
         matrices[f * row + sk.slots.len() * BONE + geosets * 4..][..texanims.len() * 8].copy_from_slice(&uv);
+        let (frame, since) = tl.at(f);
+        for (i, l) in fading.iter().enumerate() {
+            let out = &mut matrices[f * row + sk.slots.len() * BONE + geosets * 4 + (texanims.len() + i) * 8..][..8];
+            match uv.get(l.texture_animation * 8..l.texture_animation * 8 + 8) {
+                Some(of) => out.copy_from_slice(of),
+                None => out[4..6].fill(1.0),
+            }
+            // What's missing of it: 0 in a texture animation's own.
+            out[6] = 1.0 - value(Some(&l.alpha), l.still, frame, tl.start, tl.end, since, m.global_sequences());
+        }
         for (id, slot) in &sk.slots {
             let at = f * row + slot * BONE;
             let bone = world.get(id).copied().unwrap_or_else(identity);
@@ -517,12 +533,68 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
             }
         }
     }
-    Some(Baked { bones: sk.slots.len() as u32, geosets: geosets as u32, texanims: texanims.len() as u32, frames: frames as u32, fps: tl.fps(), matrices })
+    Some(Baked { bones: sk.slots.len() as u32, geosets: geosets as u32, texanims: transforms as u32, frames: frames as u32, fps: tl.fps(), matrices })
+}
+
+/// A layer whose alpha has a track (`KMTA`).
+pub struct Fading {
+    pub material: usize,
+    pub layer: usize,
+    /// Its texture animation's index (past the model's: none).
+    pub texture_animation: usize,
+    pub alpha: Track<f32>,
+    /// With no key in the animation.
+    pub still: f32,
+}
+
+/// The model's layers whose alpha changes, in the file's order.
+pub fn fading_layers(m: &Model) -> Vec<Fading> {
+    let mut out = Vec::new();
+    for (material, mat) in m.materials().iter().enumerate() {
+        for (layer, l) in mat.layers.iter().enumerate() {
+            if let Some(alpha) = l.alpha_track(m.version()) {
+                out.push(Fading { material, layer, texture_animation: l.texture_animation_id as usize, alpha, still: l.alpha });
+            }
+        }
+    }
+    out
+}
+
+/// Where a model's camera is at a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraAt {
+    pub position: [f32; 3],
+    pub target: [f32; 3],
+    /// Radians about its line of sight.
+    pub roll: f32,
+}
+
+/// The model's camera `index` at each frame of `tl`: its place and target,
+/// each with its track's added (`KCTR`, `KTTR`), its roll (`KCRL`); one
+/// frame when nothing moves it. `None` without one.
+pub fn camera(m: &Model, tl: &Timeline, index: usize) -> Option<Vec<CameraAt>> {
+    let c = m.cameras().into_iter().nth(index)?;
+    let t = m.camera_tracks().into_iter().nth(index).unwrap_or_default();
+    let globals = m.global_sequences();
+    let moves = t.position.is_some() || t.target.is_some() || t.roll.is_some();
+    let add = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|k| a[k] + b[k]);
+    let at = |f: usize| {
+        let (frame, since) = tl.at(f);
+        let v = |track: &Option<Track<[f32; 3]>>| value(track.as_ref(), [0.0; 3], frame, tl.start, tl.end, since, globals);
+        CameraAt {
+            position: add(c.position, v(&t.position)),
+            target: add(c.target, v(&t.target)),
+            roll: value(t.roll.as_ref(), 0.0, frame, tl.start, tl.end, since, globals),
+        }
+    };
+    Some((0..if moves { tl.frames } else { 1 }).map(at).collect())
 }
 
 /// Each geoset's colour and alpha at frame `f` of `tl` (RGBA): its
 /// animation's (`KGAO`, and `KGAC` when its flags say the colour
-/// applies: [`color_at`]), else white and 1.
+/// applies: [`color_at`]), else white and 1. A colour's track with no key
+/// in the animation is black, an alpha's 1 (measured in the game: the
+/// clock's star by day, `HumanUI-TimeIndicator`'s geoset 12).
 pub fn geoset_colors(m: &Model, tl: &Timeline, f: usize) -> Vec<f32> {
     let (frame, since) = tl.at(f);
     let globals = m.global_sequences();
@@ -531,7 +603,9 @@ pub fn geoset_colors(m: &Model, tl: &Timeline, f: usize) -> Vec<f32> {
         let Some(px) = out.get_mut(a.geoset_id as usize * 4..a.geoset_id as usize * 4 + 4) else { continue };
         px[3] = value(a.alpha_track().as_ref(), a.alpha, frame, tl.start, tl.end, since, globals);
         if a.flags & 2 != 0 {
-            px[..3].copy_from_slice(&color_at(a.color_track().as_ref(), a.color, frame, tl.start, tl.end, since, globals));
+            let track = a.color_track();
+            let or = if track.as_ref().is_some_and(|t| !t.keys.is_empty()) { [0.0; 3] } else { a.color };
+            px[..3].copy_from_slice(&color_at(track.as_ref(), or, frame, tl.start, tl.end, since, globals));
         }
     }
     out

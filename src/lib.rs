@@ -232,6 +232,37 @@ impl Layer {
         Some(out)
     }
 
+    /// Its alpha's track (`KMTA`), when it has one that reads.
+    pub fn alpha_track(&self, version: u32) -> Option<Track<f32>> {
+        let mut r = Reader::new(&self.rest);
+        // Emissive gain (900); fresnel colour, opacity, team colour (1000).
+        r.bytes(match version {
+            0..900 => 0,
+            900..1000 => 4,
+            _ => 24,
+        })
+        .ok()?;
+        if version >= 1100 {
+            r.u32().ok()?;
+            for _ in 0..r.u32().ok()? {
+                r.bytes(8).ok()?;
+                if self.rest[self.rest.len() - r.remaining()..].starts_with(b"KMTF") {
+                    r.bytes(4).ok()?;
+                    Track::<u32>::read(&mut r).ok()?;
+                }
+            }
+        }
+        loop {
+            match &r.array::<4>().ok()? {
+                b"KMTA" => return Track::read(&mut r).ok(),
+                b"KMTF" => drop(Track::<u32>::read(&mut r).ok()?),
+                b"KMTE" | b"KFCA" | b"KFTC" => drop(Track::<f32>::read(&mut r).ok()?),
+                b"KFC3" => drop(Track::<[f32; 3]>::read(&mut r).ok()?),
+                _ => return None,
+            }
+        }
+    }
+
     /// The texture a layer is drawn with in SD: its `texture_id`, from
     /// 1100 on its diffuse slot's (0), else its first.
     pub fn diffuse(&self, version: u32) -> u32 {
@@ -547,6 +578,15 @@ pub struct Camera {
     pub far: f32,
     pub near: f32,
     pub target: [f32; 3],
+}
+
+/// A camera's tracks: what's added to its place (`KCTR`) and target
+/// (`KTTR`), its roll (`KCRL`, radians).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CameraTracks {
+    pub position: Option<Track<[f32; 3]>>,
+    pub target: Option<Track<[f32; 3]>>,
+    pub roll: Option<Track<f32>>,
 }
 
 /// `TXAN`: a texture animation, what a layer's texture coordinates do:
@@ -1299,6 +1339,33 @@ impl Model {
             })();
         }
         out
+    }
+
+    /// Each camera's tracks, in [`cameras`](Self::cameras)' order, as far
+    /// as they read.
+    pub fn camera_tracks(&self) -> Vec<CameraTracks> {
+        self.camera_bytes()
+            .iter()
+            .map(|(head, data)| {
+                let mut out = CameraTracks::default();
+                let mut r = Reader::new(data);
+                // Its name, position, field of view, far, near, target.
+                let before = 80 + 12 + 12 + if matches!(head >> 24, 1 | 2) { 12 } else { 0 } + 12;
+                let _ = (|| -> BinResult<()> {
+                    r.bytes(before)?;
+                    while !r.is_empty() {
+                        match &r.array::<4>()? {
+                            b"KCTR" => out.position = Some(Track::read(&mut r)?),
+                            b"KTTR" => out.target = Some(Track::read(&mut r)?),
+                            b"KCRL" => out.roll = Some(Track::read(&mut r)?),
+                            _ => break,
+                        }
+                    }
+                    Ok(())
+                })();
+                out
+            })
+            .collect()
     }
 
     /// Each camera's bytes as the file has them (`CAMS`): its first word
