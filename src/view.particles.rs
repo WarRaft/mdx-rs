@@ -7,7 +7,7 @@
 //! made, where the emitter was then, or is now for one in the model's
 //! space, 0x80000, and whether it was shown and making it; where it
 //! went), as HiveWE's `particle_emitter2_simulation` makes
-//! them: a place in the emitter's width and length, a direction within
+//! them: a place in the emitter's length (x) and width (y), a direction within
 //! its latitude of straight up (in its plane alone for a line emitter),
 //! its speed varied, gravity down; its colour, alpha and size between
 //! its segments' and its texture's cell by its age; its head a square
