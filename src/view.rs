@@ -87,7 +87,8 @@ pub struct Model {
     /// tint r, g, b, the player's colour r, g, b (0-1), kind (0 doodad, 1
     /// destructable, 2 unit, 3 item), its index in its file, picked (0
     /// or 1), its turn about y and about x (radians: the game's pitch and
-    /// roll, after the angle about z), 0, 0.
+    /// roll, after the angle about z), where in its animation's loop it
+    /// is (0-1 of it, past the time), 0.
     pub instances: Vec<f32>,
     pub error: String,
     /// Its `Stand`, baked (`anim::bake`); `None` when nothing moves.
