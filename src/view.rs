@@ -13,6 +13,8 @@ use crate::Chunk;
 
 #[path = "view.anim.rs"]
 pub mod anim;
+#[path = "view.lights.rs"]
+pub mod lights;
 #[path = "view.particles.rs"]
 pub mod particles;
 
@@ -100,6 +102,8 @@ pub struct Model {
     pub emitters: Vec<particles::Emitter>,
     /// Its ribbons (`particles::ribbons`).
     pub ribbons: Vec<particles::Ribbon>,
+    /// What lights what's around it (`lights::lights`).
+    pub lights: Vec<lights::Light>,
 }
 
 /// Floats per instance.
@@ -144,6 +148,7 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
         _ => texture::NONE,
     });
     model.ribbons = particles::ribbons(&m, &mut |id| texs.get(id as usize).copied().unwrap_or(texture::NONE));
+    model.lights = lights::lights(&m);
     let slots = anim::Skeleton::of(&m).slots;
     let version = m.version();
     let texanims = m.texture_animations().len();
@@ -334,6 +339,11 @@ pub fn encode_objects(first_texture: u32, first_model: u32, textures: &[Texture]
             w.u32(r.texture as u32);
             w.f32(r.fps);
             w.f32s(&r.frames);
+        }
+        w.u32(m.lights.len() as u32);
+        for l in &m.lights {
+            w.f32(l.fps);
+            w.f32s(&l.frames);
         }
     }
     w.u32(notes.len() as u32);
