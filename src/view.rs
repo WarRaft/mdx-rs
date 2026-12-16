@@ -72,6 +72,9 @@ pub struct Geoset {
     /// Reforged's tangents (`TANG`), four a vertex (the fourth the
     /// bitangent's sign); none without them.
     pub tangents: Vec<f32>,
+    /// `Unselectable` (its selection flag 4): the game's rays (what a unit
+    /// stands on, a click) go through it.
+    pub unselectable: bool,
 }
 
 /// A model and where it stands.
@@ -222,6 +225,7 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
             layers,
             skin: if skinned { anim::skin(g, &slots, version) } else { Vec::new() },
             index: gi as u32,
+            unselectable: g.selection_flags & 4 != 0,
             tangents: g.tangents.as_ref().filter(|t| t.len() == g.vertices.len()).map(|t| t.iter().flatten().copied().collect()).unwrap_or_default(),
         });
     }
