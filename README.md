@@ -15,6 +15,7 @@ use `edit`.
   `convert.rs` (`to_classic`, `to_reforged`), `edit.rs` (`apply`),
   `edit.json.rs` (feature `json`: ops from JSON, wc3-mcp's `mdx_edit`
   names), `parts.rs` (the asset store's: `parts`, `files`, `rewrite`,
+  `undress`, `dress`,
   `alike`), `view.rs` (a model as a page draws it: `draw`, `only`,
   `still`, `encode_objects`, the wc3-rs editor's `OBJECTS` body;
   `view.anim.rs` its animation baked, `view.particles.rs`; the editor
@@ -40,6 +41,9 @@ use `edit`.
   `sequence_shape`: name and length). `files`/`rewrite`: the textures'
   paths and particle emitters' (`PREM`) models'. Checked on every 1.26a
   model (`parts::tests::corpus`: 3320, 8465 names).
+- **A model without the paths it names** (`undress`; `dress` writes them
+  in, by the place: a texture's number, an emitter's): the store's key of
+  a model is of its bytes so, and only the paths are taken out.
 
 - **Byte for byte:** every 1.26a model (3320) reads and writes back; every
   model of 1.26a and of a Reforged install (3.0.1: 15090, versions

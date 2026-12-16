@@ -70,6 +70,10 @@ pub fn parts(m: &Model) -> Vec<Part> {
             Chunk::Textures(v) => {
                 for (i, t) in v.iter().enumerate() {
                     let path = game_path(&t.path.text());
+                    // A place with no file said (`undress`): no likeness.
+                    if path.is_empty() && t.replaceable_id == 0 {
+                        continue;
+                    }
                     push("texture", i, sha(&[&t.replaceable_id.to_le_bytes(), &t.flags.to_le_bytes(), path.as_bytes()]));
                 }
             }
@@ -179,6 +183,47 @@ pub fn rewrite(m: &mut Model, mut to: impl FnMut(Named, &str) -> Option<String>)
                         continue;
                     }
                     if let Some(new) = to(Named::EmitterModel(i), &p) {
+                        data[at..at + 260].copy_from_slice(&Fixed::new(&new, 260).0);
+                        n += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
+/// The paths `m` names taken out of it (each place a file goes left
+/// empty): each place and what was there, as [`files`] gives them. What's
+/// left is the model whatever it's dressed in: the same bytes with any
+/// textures.
+pub fn undress(m: &mut Model) -> Vec<(Named, String)> {
+    let mut out = Vec::new();
+    rewrite(m, |at, p| {
+        out.push((at, p.to_string()));
+        Some(String::new())
+    });
+    out
+}
+
+/// `m`'s places given the paths `to` says (none: as it is), empty ones
+/// too (`undress`): how many.
+pub fn dress(m: &mut Model, mut to: impl FnMut(Named) -> Option<String>) -> usize {
+    let mut n = 0;
+    for c in &mut m.chunks {
+        match c {
+            Chunk::Textures(v) => {
+                for (i, t) in v.iter_mut().enumerate() {
+                    if let Some(new) = to(Named::Texture(i)) {
+                        t.path = Fixed::new(&new, t.path.0.len());
+                        n += 1;
+                    }
+                }
+            }
+            Chunk::Other { tag, data } if tag == b"PREM" => {
+                for (i, at) in prem_paths(data).into_iter().enumerate() {
+                    if let Some(new) = to(Named::EmitterModel(i)) {
                         data[at..at + 260].copy_from_slice(&Fixed::new(&new, 260).0);
                         n += 1;
                     }

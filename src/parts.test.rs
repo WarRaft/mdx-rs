@@ -62,8 +62,28 @@ fn corpus() {
             let renamed_kinds = ["texture", "prem"];
             assert!(before.iter().zip(&after).all(|(a, b)| a == b || renamed_kinds.contains(&a.kind.as_str())), "{file}");
             assert_eq!(before.len(), after.len(), "{file}");
+            // Undressed and dressed again: as it was (what's after a name's end aside).
+            let mut u = m.clone();
+            let had = undress(&mut u);
+            assert_eq!(had, files(&m), "{file}");
+            assert!(files(&u).is_empty(), "{file}");
+            dress(&mut u, |at| had.iter().find(|(h, _)| *h == at).map(|(_, p)| p.clone()));
+            assert_eq!(files(&u), files(&m), "{file}");
         }
     }
     eprintln!("{models} models, {named} files named ({emitters} emitters' models)");
     assert!(models > 3000);
+}
+
+/// Two skins of one model: the same once undressed, each dressed back.
+#[test]
+fn undressed_the_same() {
+    let model = |a: &str| crate::mdl::parse(format!("Version {{\n\tFormatVersion 800,\n}}\nModel \"Box\" {{\n\tBlendTime 150,\n}}\nTextures 3 {{\n\tBitmap {{\n\t\tImage \"{a}\",\n\t}}\n\tBitmap {{\n\t\tImage \"\",\n\t\tReplaceableId 1,\n\t}}\n\tBitmap {{\n\t\tImage \"b.blp\",\n\t}}\n}}\n").as_bytes()).unwrap();
+    let (mut x, mut y) = (model("one.blp"), model("a\\longer\\name.blp"));
+    let had = undress(&mut x);
+    assert_eq!(had, [(Named::Texture(0), "one.blp".to_string()), (Named::Texture(2), "b.blp".to_string())]);
+    undress(&mut y);
+    assert_eq!(x.to_bytes().unwrap(), y.to_bytes().unwrap());
+    assert_eq!(dress(&mut x, |at| had.iter().find(|(h, _)| *h == at).map(|(_, p)| p.clone())), 2);
+    assert_eq!(x.to_bytes().unwrap(), model("one.blp").to_bytes().unwrap());
 }
