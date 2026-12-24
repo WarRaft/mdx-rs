@@ -179,7 +179,11 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
                 max[k] = max[k].max(v[k]);
             }
         }
-        let layers = m
+        // Which texture coordinates each layer takes (one it hasn't: the first).
+        let sets: Vec<usize> = m.materials().get(g.material_id as usize).map_or(Vec::new(), |mat| {
+            mat.layers.iter().map(|l| if g.uv_sets.get(l.coord_id as usize).is_some_and(|s| s.len() == g.vertices.len()) { l.coord_id as usize } else { 0 }).collect()
+        });
+        let layers: Vec<Layer> = m
             .materials()
             .get(g.material_id as usize)
             .map(|mat| {
@@ -222,17 +226,30 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
                     .collect()
             })
             .unwrap_or_default();
-        model.geosets.push(Geoset {
+        // The geoset once for each run of layers of the same coordinates: a
+        // cave's rubble over its cliff has its own.
+        let mut runs: Vec<(usize, Vec<Layer>)> = Vec::new();
+        for (l, set) in layers.into_iter().zip(sets) {
+            match runs.last_mut() {
+                Some((s, run)) if *s == set => run.push(l),
+                _ => runs.push((set, vec![l])),
+            }
+        }
+        if runs.is_empty() {
+            runs.push((0, Vec::new()));
+        }
+        let whole = Geoset {
             positions: g.vertices.iter().flatten().copied().collect(),
             normals: g.normals.iter().flatten().copied().collect(),
-            uvs: g.uv_sets[0].iter().flatten().copied().collect(),
+            uvs: Vec::new(),
             indices: g.faces.clone(),
-            layers,
+            layers: Vec::new(),
             skin: if skinned { anim::skin(g, &slots, version) } else { Vec::new() },
             index: gi as u32,
             unselectable: g.selection_flags & 4 != 0,
             tangents: g.tangents.as_ref().filter(|t| t.len() == g.vertices.len()).map(|t| t.iter().flatten().copied().collect()).unwrap_or_default(),
-        });
+        };
+        model.geosets.extend(runs.into_iter().map(|(set, layers)| Geoset { uvs: g.uv_sets[set].iter().flatten().copied().collect(), layers, ..whole.clone() }));
     }
     // Nothing shown (a model of particles alone): nothing to draw yet,
     // and nothing to pick.
