@@ -15,6 +15,7 @@
 //!
 //! Billboarded nodes face the camera (`billboard`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::{Key, Model, Node, Track};
@@ -192,21 +193,26 @@ fn local(q: [f32; 4], v: [f32; 3], s: [f32; 3], pivot: [f32; 3]) -> Mat {
     m
 }
 
-/// The model's skeleton: its nodes (bones and helpers), parents first,
-/// and the slot each node bound to a vertex has among the bones baked.
+/// The model's skeleton: its nodes, parents first, and the slot each node
+/// bound to a vertex has among the bones baked. A parent is any node, as
+/// in the game: an attachment (Proudmoore's hair and moustache are under
+/// his `Head Ref`), an emitter; those kept as bytes are here only as such.
 pub struct Skeleton<'a> {
-    nodes: Vec<&'a Node>,
+    nodes: Vec<Cow<'a, Node>>,
     pub slots: HashMap<u32, usize>,
 }
 
 impl<'a> Skeleton<'a> {
     pub fn of(m: &'a Model) -> Skeleton<'a> {
-        let all: HashMap<u32, &Node> =
+        let kept = m.kept_nodes();
+        let own: HashMap<u32, &'a Node> =
             m.bones().iter().map(|b| &b.node).chain(m.helpers()).chain(m.emitters2().iter().map(|e| &e.node)).chain(m.lights().iter().map(|l| &l.node)).chain(m.ribbons().iter().map(|r| &r.node)).map(|n| (n.object_id, n)).collect();
+        let mut all: HashMap<u32, Cow<'a, Node>> = kept.into_iter().map(|n| (n.object_id, Cow::Owned(n))).collect();
+        all.extend(own.iter().map(|(id, n)| (*id, Cow::Borrowed(*n))));
         // Parents first.
-        let mut order: Vec<&Node> = Vec::new();
+        let mut order: Vec<Cow<'a, Node>> = Vec::new();
         let mut placed = std::collections::HashSet::new();
-        fn visit<'b>(id: u32, all: &HashMap<u32, &'b Node>, placed: &mut std::collections::HashSet<u32>, order: &mut Vec<&'b Node>, depth: u32) {
+        fn visit<'b>(id: u32, all: &HashMap<u32, Cow<'b, Node>>, placed: &mut std::collections::HashSet<u32>, order: &mut Vec<Cow<'b, Node>>, depth: u32) {
             if placed.contains(&id) || depth > 64 {
                 return;
             }
@@ -215,10 +221,10 @@ impl<'a> Skeleton<'a> {
                 visit(p, all, placed, order, depth + 1);
             }
             if placed.insert(id) {
-                order.push(n);
+                order.push(n.clone());
             }
         }
-        let mut ids: Vec<u32> = all.keys().copied().collect();
+        let mut ids: Vec<u32> = own.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
             visit(id, &all, &mut placed, &mut order, 0);
@@ -387,7 +393,7 @@ impl Skeleton<'_> {
 
     /// Node `id`.
     pub fn node(&self, id: u32) -> Option<&Node> {
-        self.nodes.iter().find(|n| n.object_id == id).copied()
+        self.nodes.iter().find(|n| n.object_id == id).map(|n| &**n)
     }
 
     /// Does anything move: a node with a track?

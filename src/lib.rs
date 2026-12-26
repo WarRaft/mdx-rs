@@ -1142,6 +1142,19 @@ impl Model {
         self.chunks.iter().find_map(|c| if let Chunk::Info(i) = c { Some(i) } else { None })
     }
 
+    /// The nodes of the chunks kept as bytes (`ATCH`, `PREM`, `CORN`,
+    /// `EVTS`, `CLID`), as far as they read: any may be a bone's parent.
+    pub fn kept_nodes(&self) -> Vec<Node> {
+        let mut out = Vec::new();
+        for c in &self.chunks {
+            let Chunk::Other { tag, data } = c else { continue };
+            for (_, end, node) in node_items(tag, data).unwrap_or_default() {
+                out.extend(data.get(node..end).and_then(|b| read_node(&mut Reader::new(b)).ok()));
+            }
+        }
+        out
+    }
+
     /// The attachments, events and collision shapes (chunks kept as
     /// bytes), as far as they read.
     pub fn extras(&self) -> Vec<Extra> {

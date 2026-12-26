@@ -170,3 +170,25 @@ fn a_reforged_skins_bones_and_weights() {
     assert_eq!(&s[..8], &[one, 0, 0, 0, 255, 0, 0, 0]);
     assert_eq!(&s[8..], &[zero, one, 0, 0, 200, 55, 0, 0]);
 }
+
+#[test]
+fn a_bone_under_an_attachment_goes_with_what_its_on() {
+    // Bone 1 under the attachment 2, itself under the moving bone 0 (as
+    // Proudmoore's hair, under his Head Ref).
+    let up = NodeTrack::Translation(Track { interpolation: 1, global_sequence: -1, keys: vec![key(0, [0.0, 0.0, 0.0]), key(1000, [0.0, 0.0, 100.0])] });
+    let mut m = model(vec![up], vec![]);
+    for c in &mut m.chunks {
+        if let Chunk::Bones(b) = c {
+            b[1].node.parent_id = 2;
+        }
+    }
+    let mut item = Vec::new();
+    item.extend(96u32.to_le_bytes());
+    item.extend([&b"Head Ref"[..], &[0; 72]].concat());
+    item.extend([2u32, 0, 0x800].iter().flat_map(|v| v.to_le_bytes()));
+    item.extend([0; 256 + 8]);
+    let data = [&(item.len() as u32 + 4).to_le_bytes()[..], &item].concat();
+    m.chunks.push(Chunk::Other { tag: *b"ATCH", data });
+    let b = bake(&m).unwrap();
+    assert!((moved(&b, 10, 1)[2] - 50.0).abs() < 1e-3, "{:?}", moved(&b, 10, 1));
+}
