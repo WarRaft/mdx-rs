@@ -13,7 +13,7 @@
 //! - a vertex: its matrix group's bones (`MTGC`, `MATS`), four at most,
 //!   each the same weight.
 //!
-//! Billboarded nodes face the camera in the game: not here yet.
+//! Billboarded nodes face the camera (`billboard`).
 
 use std::collections::HashMap;
 
