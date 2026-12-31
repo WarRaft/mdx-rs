@@ -8,9 +8,10 @@
 //! parts are the same whichever it came from. The parts are a set: their
 //! order in the model means nothing. Beside the exact ones, coarse ones
 //! (`*_shape`) that survive an edit: a geoset's vertex count and box, a
-//! sequence's name and length.
+//! sequence's name and length. What a sequence shows is apart from what
+//! it's called: `motion`, its bones' keys.
 
-use crate::{Chunk, Fixed, Model, node_items};
+use crate::{Chunk, Fixed, Model, Node, Sequence, Track, Value, node_items};
 use sha2::{Digest, Sha256};
 
 /// A part: its kind (`geoset`, `material`, `texture`, `sequence`,
@@ -49,11 +50,69 @@ pub fn game_path(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
 
+/// The keys `t` has in `s`, their frames from its start, as bytes; none
+/// if nothing moves there (one key, or all the same) or it goes by a
+/// global sequence.
+fn keys_in<T: Value>(t: &Track<T>, s: &Sequence) -> Option<Vec<u8>> {
+    if t.global_sequence >= 0 {
+        return None;
+    }
+    let keys: Vec<_> = t.keys.iter().filter(|k| (i64::from(s.start)..=i64::from(s.end)).contains(&i64::from(k.frame))).collect();
+    if keys.windows(2).all(|k| k[0].value == k[1].value) {
+        return None;
+    }
+    let mut w = parser_rs::bin::Writer::new();
+    w.u32(t.interpolation);
+    for k in keys {
+        w.u32((i64::from(k.frame) - i64::from(s.start)) as u32);
+        k.value.write(&mut w);
+        if let Some((a, b)) = &k.tangents {
+            a.write(&mut w);
+            b.write(&mut w);
+        }
+    }
+    Some(w.into_bytes())
+}
+
+/// What `s` shows, whatever it's called and wherever it lies: its length
+/// and the keys of every node moving in it, the nodes in no order (their
+/// names and ids mean nothing here); none if none moves.
+fn motion(nodes: &[&Node], s: &Sequence) -> Option<[u8; 32]> {
+    let mut moving: Vec<[u8; 32]> = nodes
+        .iter()
+        .filter_map(|n| {
+            let tracks: Vec<Vec<u8>> = [
+                n.translation().and_then(|t| keys_in(t, s)),
+                n.rotation().and_then(|t| keys_in(t, s)),
+                n.scaling().and_then(|t| keys_in(t, s)),
+            ]
+            .map(Option::unwrap_or_default)
+            .into();
+            tracks.iter().any(|t| !t.is_empty()).then(|| sha(&tracks.iter().map(Vec::as_slice).collect::<Vec<_>>()))
+        })
+        .collect();
+    if moving.is_empty() {
+        return None;
+    }
+    moving.sort_unstable();
+    let length = s.end.wrapping_sub(s.start).to_le_bytes();
+    Some(sha(&std::iter::once(&length[..]).chain(moving.iter().map(|h| &h[..])).collect::<Vec<_>>()))
+}
+
 /// Every part of `m`, its exact and its coarse hashes.
 pub fn parts(m: &Model) -> Vec<Part> {
     let mut out = Vec::new();
     let mut push = |kind: &str, index: usize, hash: [u8; 32]| out.push(Part { kind: kind.into(), index, hash });
     let mut skeleton: Vec<Chunk> = Vec::new();
+    let nodes: Vec<&Node> = m
+        .chunks
+        .iter()
+        .flat_map(|c| match c {
+            Chunk::Bones(v) => v.iter().map(|b| &b.node).collect(),
+            Chunk::Helpers(v) => v.iter().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
     for c in &m.chunks {
         match c {
             Chunk::Version(_) | Chunk::Info(_) => {}
@@ -63,6 +122,9 @@ pub fn parts(m: &Model) -> Vec<Part> {
                     let name = s.name.text().to_ascii_lowercase();
                     let length = s.end.wrapping_sub(s.start);
                     push("sequence_shape", i, sha(&[name.as_bytes(), &length.to_le_bytes()]));
+                    if let Some(hash) = motion(&nodes, s) {
+                        push("motion", i, hash);
+                    }
                 }
             }
             Chunk::GlobalSequences(v) => push("global_sequences", 0, sha(&[&alone(Chunk::GlobalSequences(v.clone()))])),

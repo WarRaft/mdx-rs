@@ -38,7 +38,9 @@ use `edit`.
   without case or `/`, an item of a chunk kept as bytes; bones, helpers
   and pivots one `skeleton`), so MDL and MDX give the same; coarse ones
   beside (`geoset_shape`: vertex count and box to a unit,
-  `sequence_shape`: name and length). `files`/`rewrite`: the textures'
+  `sequence_shape`: name and length); `motion`: what a sequence shows
+  whatever it's called (its length, the keys of the bones moving in it,
+  from its start). `files`/`rewrite`: the textures'
   paths and particle emitters' (`PREM`) models'. Checked on every 1.26a
   model (`parts::tests::corpus`: 3320, 8465 names).
 - **A model without the paths it names** (`undress`; `dress` writes them

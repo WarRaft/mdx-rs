@@ -87,3 +87,21 @@ fn undressed_the_same() {
     assert_eq!(dress(&mut x, |at| had.iter().find(|(h, _)| *h == at).map(|(_, p)| p.clone())), 2);
     assert_eq!(x.to_bytes().unwrap(), model("one.blp").to_bytes().unwrap());
 }
+
+/// A sequence renamed and moved along the timeline: the same `motion`;
+/// its keys changed: another; nothing moving: none.
+#[test]
+fn motion_is_not_the_name() {
+    let motions = |name: &str, from: u32, turn: f32, still: &str| -> Vec<String> {
+        let to = from + 1000;
+        let text = format!(
+            "Version {{\n\tFormatVersion 800,\n}}\nModel \"Box\" {{\n\tBlendTime 150,\n}}\nSequences 1 {{\n\tAnim \"{name}\" {{\n\t\tInterval {{ {from}, {to} }},\n\t}}\n}}\nBone \"{still}\" {{\n\tObjectId 0,\n\tGeosetId Multiple,\n\tGeosetAnimId None,\n\tTranslation 2 {{\n\t\tLinear,\n\t\t{from}: {{ 0, 0, 0 }},\n\t\t{to}: {{ 0, 0, {turn} }},\n\t}}\n}}\nPivotPoints 1 {{\n\t{{ 0, 0, 0 }},\n}}\n"
+        );
+        parts(&model(&text)).iter().filter(|p| p.kind == "motion").map(Part::hex).collect()
+    };
+    let a = motions("Stand", 0, 5.0, "Bone_A");
+    assert_eq!(a.len(), 1);
+    assert_eq!(a, motions("Walk", 3333, 5.0, "Bone_B"));
+    assert_ne!(a, motions("Stand", 0, 6.0, "Bone_A"));
+    assert!(motions("Stand", 0, 0.0, "Bone_A").is_empty());
+}
