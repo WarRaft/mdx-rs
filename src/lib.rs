@@ -561,6 +561,14 @@ pub struct Attachment {
     pub rest: Vec<u8>,
 }
 
+impl Attachment {
+    /// The track saying when it's seen (`KATV`), when it has one.
+    pub fn visibility(&self) -> Option<Track<f32>> {
+        let mut r = Reader::new(&self.rest);
+        (&r.array::<4>().ok()? == b"KATV").then(|| Track::read(&mut r).ok()).flatten()
+    }
+}
+
 /// A node of the chunks kept as bytes, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extra {

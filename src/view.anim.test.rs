@@ -203,10 +203,19 @@ fn what_is_attached_goes_with_its_bone() {
         p.push([10.0, 0.0, 5.0]);
     }
     m.set_attachments(&[crate::Attachment { node: node(2, 0, vec![]), path: String::new(), unknown: 0, id: 0, rest: vec![] }]);
-    let (_, rows) = attached(&m, Rate::Play(60.0, 1800), 2);
+    let Attached { rows, seen, .. } = attached(&m, Rate::Play(60.0, 1800), 2);
+    assert!(seen.len() == rows.len() && seen.iter().all(|s| *s));
     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
     assert!(near(rows[0][3], 10.0) && near(rows[0][11], 5.0));
-    let (_, end) = attached(&m, Rate::At(1000), 2);
+    let end = attached(&m, Rate::At(1000), 2).rows;
     // (Its x axis is the world's y now.)
     assert!(near(end[0][3], 0.0) && near(end[0][7], 10.0) && near(end[0][11], 5.0) && near(end[0][4], 1.0), "{:?}", end[0]);
+    // Hidden from the middle on, by its own track.
+    let mut rest = b"KATV".to_vec();
+    for v in [2u32, 0, u32::MAX, 0, 1f32.to_bits(), 500, 0] {
+        rest.extend_from_slice(&v.to_le_bytes());
+    }
+    m.set_attachments(&[crate::Attachment { node: node(2, 0, vec![]), path: String::new(), unknown: 0, id: 0, rest }]);
+    let at = |f| attached(&m, Rate::At(f), 2).seen;
+    assert_eq!((at(0), at(499), at(500), at(1000)), (vec![true], vec![true], vec![false], vec![false]));
 }

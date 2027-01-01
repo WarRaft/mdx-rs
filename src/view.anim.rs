@@ -548,14 +548,31 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
     Some(Baked { bones: sk.slots.len() as u32, geosets: geosets as u32, texanims: transforms as u32, frames: frames as u32, fps: tl.fps(), matrices })
 }
 
+/// A point's frames ([`attached`]).
+pub struct Attached {
+    /// Frames a second.
+    pub fps: f32,
+    pub rows: Vec<[f32; 12]>,
+    pub seen: Vec<bool>,
+}
+
 /// Where a thing attached to node `id` is at each frame, sampled as
 /// [`bake_rate`] samples the model: the frames a second and each frame's
-/// three rows of four: the node's turn and size, its pivot's place.
-pub fn attached(m: &Model, rate: Rate, id: u32) -> (f32, Vec<[f32; 12]>) {
+/// three rows of four: the node's axes and its pivot's place, as the game
+/// gives them to what's attached for its own whole (Game.dll +0x523490,
+/// +0x50cd40); whether the point is seen then (`KATV`): what's on one that
+/// isn't isn't drawn (checked in the game).
+pub fn attached(m: &Model, rate: Rate, id: u32) -> Attached {
     let sk = Skeleton::with(m, &[id]);
     let tl = Timeline::of_rate(m, rate);
     let pivot = m.pivots().get(id as usize).copied().unwrap_or_default();
-    let frames = (0..if sk.moves() { tl.frames } else { 1 }).map(|f| {
+    let visible = m.attachments().into_iter().find(|a| a.node.object_id == id).and_then(|a| a.visibility());
+    let frames = 0..if sk.moves() || visible.is_some() { tl.frames } else { 1 };
+    let seen = frames.clone().map(|f| {
+        let (frame, since) = tl.at(f);
+        value(visible.as_ref(), 1.0, frame, tl.start, tl.end, since, m.global_sequences()) > 0.0
+    });
+    let rows = frames.clone().map(|f| {
         let n = sk.world(m, &tl, f).get(&id).copied().unwrap_or_else(identity);
         let mut out = [0.0; 12];
         rows(&n, &mut out);
@@ -564,7 +581,7 @@ pub fn attached(m: &Model, rate: Rate, id: u32) -> (f32, Vec<[f32; 12]>) {
         }
         out
     });
-    (tl.fps(), frames.collect())
+    Attached { fps: tl.fps(), rows: rows.collect(), seen: seen.collect() }
 }
 
 /// A layer whose alpha has a track (`KMTA`).
