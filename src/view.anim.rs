@@ -204,6 +204,12 @@ pub struct Skeleton<'a> {
 
 impl<'a> Skeleton<'a> {
     pub fn of(m: &'a Model) -> Skeleton<'a> {
+        Skeleton::with(m, &[])
+    }
+
+    /// As [`of`](Self::of), the nodes `more` (attachment points, say) in
+    /// it though nothing's under them.
+    pub fn with(m: &'a Model, more: &[u32]) -> Skeleton<'a> {
         let kept = m.kept_nodes();
         let own: HashMap<u32, &'a Node> =
             m.bones().iter().map(|b| &b.node).chain(m.helpers()).chain(m.emitters2().iter().map(|e| &e.node)).chain(m.lights().iter().map(|l| &l.node)).chain(m.ribbons().iter().map(|r| &r.node)).map(|n| (n.object_id, n)).collect();
@@ -224,7 +230,7 @@ impl<'a> Skeleton<'a> {
                 order.push(n.clone());
             }
         }
-        let mut ids: Vec<u32> = own.keys().copied().collect();
+        let mut ids: Vec<u32> = own.keys().chain(more).copied().collect();
         ids.sort_unstable();
         for id in ids {
             visit(id, &all, &mut placed, &mut order, 0);
@@ -540,6 +546,25 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
         }
     }
     Some(Baked { bones: sk.slots.len() as u32, geosets: geosets as u32, texanims: transforms as u32, frames: frames as u32, fps: tl.fps(), matrices })
+}
+
+/// Where a thing attached to node `id` is at each frame, sampled as
+/// [`bake_rate`] samples the model: the frames a second and each frame's
+/// three rows of four: the node's turn and size, its pivot's place.
+pub fn attached(m: &Model, rate: Rate, id: u32) -> (f32, Vec<[f32; 12]>) {
+    let sk = Skeleton::with(m, &[id]);
+    let tl = Timeline::of_rate(m, rate);
+    let pivot = m.pivots().get(id as usize).copied().unwrap_or_default();
+    let frames = (0..if sk.moves() { tl.frames } else { 1 }).map(|f| {
+        let n = sk.world(m, &tl, f).get(&id).copied().unwrap_or_else(identity);
+        let mut out = [0.0; 12];
+        rows(&n, &mut out);
+        for k in 0..3 {
+            out[k * 4 + 3] = n[k] * pivot[0] + n[4 + k] * pivot[1] + n[8 + k] * pivot[2] + n[12 + k];
+        }
+        out
+    });
+    (tl.fps(), frames.collect())
 }
 
 /// A layer whose alpha has a track (`KMTA`).

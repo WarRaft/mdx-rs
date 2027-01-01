@@ -192,3 +192,21 @@ fn a_bone_under_an_attachment_goes_with_what_its_on() {
     let b = bake(&m).unwrap();
     assert!((moved(&b, 10, 1)[2] - 50.0).abs() < 1e-3, "{:?}", moved(&b, 10, 1));
 }
+
+#[test]
+fn what_is_attached_goes_with_its_bone() {
+    // A point 10 along x under a bone that turns a quarter about z.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turn = NodeTrack::Rotation(Track { interpolation: 1, global_sequence: -1, keys: vec![key(0, [0.0, 0.0, 0.0, 1.0]), key(1000, [0.0, 0.0, half, half])] });
+    let mut m = model(vec![turn], vec![]);
+    if let Some(Chunk::Pivots(p)) = m.chunks.iter_mut().find(|c| matches!(c, Chunk::Pivots(_))) {
+        p.push([10.0, 0.0, 5.0]);
+    }
+    m.set_attachments(&[crate::Attachment { node: node(2, 0, vec![]), path: String::new(), unknown: 0, id: 0, rest: vec![] }]);
+    let (_, rows) = attached(&m, Rate::Play(60.0, 1800), 2);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(near(rows[0][3], 10.0) && near(rows[0][11], 5.0));
+    let (_, end) = attached(&m, Rate::At(1000), 2);
+    // (Its x axis is the world's y now.)
+    assert!(near(end[0][3], 0.0) && near(end[0][7], 10.0) && near(end[0][11], 5.0) && near(end[0][4], 1.0), "{:?}", end[0]);
+}
