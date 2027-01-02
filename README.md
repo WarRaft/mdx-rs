@@ -163,6 +163,12 @@ Every `.mdl` at hand reads (Castle Revival's 30) and writes back.
   (`KMTA`) goes as a texture animation of its own (`fading_layers`); a
   geoset's colour track with no key in the animation is black, an
   alpha's 1, as the game has them.
+- **A layer's texture changing** (`KMTF`, `anim::flipbook`): a texture a
+  frame, each key held to the next; the renderer binds the frame's. One on
+  a global sequence, an animation shown alone (`only`): where it'd be with
+  those before it played in turn. The Arthas and Illidan cinematic's
+  shadows are so: the loop is the film's 41.4 s, `Scene05Shadow…` begins
+  with the animation 05 to the millisecond, `Scene08Shadow…` with 08.
 - **A layer's filter mode without a name** (above 6: a tool's leavings,
   Edemium's BlackHole.mdx has 12257548; the game reads any as it is,
   0x6F7A85C0): its number, `FilterMode 12257548,`, read back so. Drawn as none

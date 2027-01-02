@@ -491,8 +491,9 @@ pub fn bake_layered(m: &Model, rate: Rate, layers: &[Layer]) -> Option<Baked> {
     let texanims = m.texture_animations();
     let texanims_move = texanims.iter().any(|t| t.translation.is_some() || t.rotation.is_some() || t.scaling.is_some());
     let fading = fading_layers(m);
-    let tracks_move = !fading.is_empty() || animations.iter().any(|a| a.alpha_track().is_some() || a.color_track().is_some()) || texanims_move;
-    if !sk.moves() && anchors.is_empty() && !geosets_animated && !texanims_move && fading.is_empty() {
+    let flips = flips(m);
+    let tracks_move = flips || !fading.is_empty() || animations.iter().any(|a| a.alpha_track().is_some() || a.color_track().is_some()) || texanims_move;
+    if !sk.moves() && anchors.is_empty() && !geosets_animated && !texanims_move && fading.is_empty() && !flips {
         return None;
     }
     let tl = Timeline::of_rate(m, rate);
@@ -606,6 +607,28 @@ pub fn fading_layers(m: &Model) -> Vec<Fading> {
         }
     }
     out
+}
+
+/// Whether a layer's texture changes (`KMTF`).
+fn flips(m: &Model) -> bool {
+    m.materials().iter().flat_map(|mat| &mat.layers).any(|l| l.texture_track(m.version()).is_some())
+}
+
+/// The `TEXS` index the layer `l` is drawn with at each of `frames` frames
+/// sampled as `rate` says: its texture's track's (`KMTF`), each key held to
+/// the next whatever the track says between them; its own texture with no
+/// key in the animation. Empty without the track.
+pub fn flipbook(m: &Model, l: &crate::Layer, rate: Rate, frames: usize) -> Vec<u32> {
+    let Some(t) = l.texture_track(m.version()) else { return Vec::new() };
+    let keys = t.keys.iter().map(|k| Key { frame: k.frame, value: k.value as f32, tangents: None }).collect();
+    let held = Track { interpolation: 0, global_sequence: t.global_sequence, keys };
+    let tl = Timeline::of_rate(m, rate);
+    (0..frames)
+        .map(|f| {
+            let (frame, since) = tl.at(f);
+            value(Some(&held), l.diffuse(m.version()) as f32, frame, tl.start, tl.end, since, m.global_sequences()) as u32
+        })
+        .collect()
 }
 
 /// Where a model's camera is at a frame.

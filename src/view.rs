@@ -57,6 +57,9 @@ pub struct Layer {
     /// Its texture team glow (replaceable 2): the game's
     /// `TeamGlow00`'s shape in the player's colour.
     pub glow: bool,
+    /// Its texture at each frame baked (as [`texture`](Self::texture)),
+    /// when it changes (`KMTF`); empty: always that one.
+    pub flipbook: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -220,6 +223,7 @@ pub fn draw(path: &str, m: &crate::Model, replaceable: &[(u32, String)], texture
                             team: slot(4),
                             reflections: slot(5),
                             texture_animation: if let Some(i) = fades { (texanims + i) as i32 } else if (l.texture_animation_id as usize) < texanims { l.texture_animation_id as i32 } else { -1 },
+                            flipbook: if hd { Vec::new() } else { anim::flipbook(&m, l, rate, model.anim.as_ref().map_or(0, |a| a.frames as usize)).into_iter().map(|t| texs.get(t as usize).copied().unwrap_or(texture::NONE)).collect() },
                             glow: !hd && m.textures().get(l.diffuse(version) as usize).is_some_and(|t| t.replaceable_id == 2),
                         }
                     })
@@ -268,9 +272,18 @@ fn strip_extension(path: &str) -> &str {
 }
 
 /// `m` with the animation `chosen` its only one, named `Stand` (what's
-/// baked and shows a geoset in).
+/// baked and shows a geoset in). A flipbook on a global sequence is where
+/// it'd be with the animations before it played in turn: a cinematic's
+/// (`ArthasIllidanFight`) has its shadows' pictures on one of the whole
+/// film's length, each scene's at its place there.
 pub fn only(m: &crate::Model, chosen: Option<usize>) -> crate::Model {
     let mut out = m.clone();
+    let before: u64 = m.sequences().iter().take(chosen.unwrap_or(0)).map(|s| u64::from(s.end.saturating_sub(s.start))).sum();
+    for c in &mut out.chunks {
+        if let Chunk::Materials(v) = c {
+            v.iter_mut().flat_map(|mat| &mut mat.layers).for_each(|l| l.texture_track_on(m.version(), m.global_sequences(), before));
+        }
+    }
     for c in &mut out.chunks {
         if let Chunk::Sequences(v) = c {
             let picked: Vec<crate::Sequence> = chosen.and_then(|i| v.get(i).cloned()).into_iter().collect();
@@ -325,6 +338,8 @@ pub fn encode_objects(first_texture: u32, first_model: u32, textures: &[Texture]
                 for t in [l.normal, l.orm, l.emissive, l.team, l.reflections, l.texture_animation] {
                     w.u32(t as u32);
                 }
+                w.u32(l.flipbook.len() as u32);
+                l.flipbook.iter().for_each(|t| w.u32(*t as u32));
             }
             w.bytes(&g.skin);
             w.u32(g.index);

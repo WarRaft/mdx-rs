@@ -219,3 +219,59 @@ fn what_is_attached_goes_with_its_bone() {
     let at = |f| attached(&m, Rate::At(f), 2).seen;
     assert_eq!((at(0), at(499), at(500), at(1000)), (vec![true], vec![true], vec![false], vec![false]));
 }
+
+/// A layer whose texture changes (`KMTF`) is a flipbook: a key held to the
+/// next, on a global sequence round its loop; the model baked for it alone.
+#[test]
+fn a_layers_texture_held_from_key_to_key() {
+    let track = |tag: &[u8; 4], global: i32, keys: &[(i32, u32)]| {
+        let mut v = [tag.as_slice(), &(keys.len() as u32).to_le_bytes(), &0u32.to_le_bytes(), &global.to_le_bytes()].concat();
+        keys.iter().for_each(|(f, t)| v.extend([f.to_le_bytes(), t.to_le_bytes()].concat()));
+        v
+    };
+    let texture = |path: &str| crate::Texture { replaceable_id: 0, path: Fixed::new(path, 260), flags: 0 };
+    let with = |rest: Vec<u8>| {
+        let mut m = model(vec![], vec![]);
+        let layer = crate::Layer { filter_mode: 2, shading: 0, texture_id: 0, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest };
+        m.chunks.push(Chunk::Textures(["a", "b", "c"].map(texture).to_vec()));
+        m.chunks.push(Chunk::Materials(vec![crate::Material { priority_plane: 0, flags: 0, shader: None, layers: vec![layer] }]));
+        m.chunks.push(Chunk::GlobalSequences(vec![500]));
+        let mut paths = Vec::new();
+        crate::view::draw("m", &m, &[], &mut |p| (paths.push(p.to_string()), paths.len() as i32 - 1).1, WORLD_EDITOR, &[]).geosets[0].layers[0].flipbook.clone()
+    };
+    assert!(with(vec![]).is_empty());
+    // After its alpha's; 20 frames of 50 ms.
+    let alpha = track(b"KMTA", -1, &[(0, 1.0f32.to_bits())]);
+    let own = with([alpha, track(b"KMTF", -1, &[(0, 1), (500, 2)])].concat());
+    assert_eq!((own.len(), own[0], own[9], own[10], own[19]), (20, 1, 1, 2, 2));
+    // The loop of half a second twice.
+    let global = with(track(b"KMTF", 0, &[(0, 2), (250, 1)]));
+    assert_eq!((global[0], global[4], global[5], global[10], global[15]), (2, 2, 1, 2, 1));
+}
+
+/// A flipbook on a global sequence of a film's length: a later animation
+/// shown alone has its own pictures, as if those before it were played.
+#[test]
+fn a_flipbook_of_a_film_at_its_scene() {
+    let mut m = model(vec![], vec![]);
+    for c in &mut m.chunks {
+        if let Chunk::Sequences(v) = c {
+            let mut next = v[0].clone();
+            (next.name, next.start, next.end) = (Fixed::new("Next", 80), 5000, 6000);
+            v.push(next);
+        }
+    }
+    let keys = [(0i32, 0u32), (1000, 1), (1500, 2)];
+    let mut rest = [b"KMTF".as_slice(), &3u32.to_le_bytes(), &0u32.to_le_bytes(), &0i32.to_le_bytes()].concat();
+    keys.iter().for_each(|(f, t)| rest.extend([f.to_le_bytes(), t.to_le_bytes()].concat()));
+    let layer = crate::Layer { filter_mode: 2, shading: 0, texture_id: 0, texture_animation_id: u32::MAX, coord_id: 0, alpha: 1.0, rest };
+    m.chunks.push(Chunk::Materials(vec![crate::Material { priority_plane: 0, flags: 0, shader: None, layers: vec![layer] }]));
+    m.chunks.push(Chunk::GlobalSequences(vec![2000]));
+    let shown = |n| {
+        let m = crate::view::only(&m, Some(n));
+        let f = flipbook(&m, &m.materials()[0].layers[0], WORLD_EDITOR, 20);
+        (f[0], f[9], f[10], f[19])
+    };
+    assert_eq!(shown(0), (0, 0, 0, 0));
+    assert_eq!(shown(1), (1, 1, 2, 2));
+}

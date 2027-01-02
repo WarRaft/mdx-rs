@@ -263,6 +263,57 @@ impl Layer {
         }
     }
 
+    /// Its texture's track (`KMTF`: a flipbook, each key a `TEXS` index
+    /// held to the next), when it has one that reads; from 1100 on its
+    /// diffuse slot's (0).
+    pub fn texture_track(&self, version: u32) -> Option<Track<u32>> {
+        let mut r = Reader::new(&self.rest);
+        if version >= 1100 {
+            r.bytes(28).ok()?;
+            for _ in 0..r.u32().ok()? {
+                r.u32().ok()?;
+                let slot = r.u32().ok()?;
+                if self.rest[self.rest.len() - r.remaining()..].starts_with(b"KMTF") {
+                    r.bytes(4).ok()?;
+                    let track = Track::<u32>::read(&mut r).ok()?;
+                    if slot == 0 {
+                        return Some(track);
+                    }
+                }
+            }
+            return None;
+        }
+        r.bytes(if version < 900 { 0 } else if version < 1000 { 4 } else { 24 }).ok()?;
+        loop {
+            match &r.array::<4>().ok()? {
+                b"KMTF" => return Track::read(&mut r).ok(),
+                b"KMTA" | b"KMTE" | b"KFCA" | b"KFTC" => drop(Track::<f32>::read(&mut r).ok()?),
+                b"KFC3" => drop(Track::<[f32; 3]>::read(&mut r).ok()?),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Its texture's track, when it goes round a global sequence, `ms` on
+    /// round that (`globals`: their lengths).
+    pub(crate) fn texture_track_on(&mut self, version: u32, globals: &[u32], ms: u64) {
+        let Some(mut track) = self.texture_track(version) else { return };
+        let Some(len) = usize::try_from(track.global_sequence).ok().and_then(|g| globals.get(g)).map(|l| i64::from(*l)).filter(|l| *l > 0) else { return };
+        let bytes = |t: &Track<u32>| {
+            let mut w = Writer::new();
+            t.write(b"KMTF", &mut w);
+            w.into_bytes()
+        };
+        let was = bytes(&track);
+        let Some(at) = self.rest.windows(was.len()).position(|w| w == was) else { return };
+        track.keys.retain(|k| (0..=len).contains(&i64::from(k.frame)));
+        for k in &mut track.keys {
+            k.frame = (i64::from(k.frame) - (ms % len as u64) as i64).rem_euclid(len) as i32;
+        }
+        track.keys.sort_by_key(|k| k.frame);
+        self.rest.splice(at..at + was.len(), bytes(&track));
+    }
+
     /// The texture a layer is drawn with in SD: its `texture_id`, from
     /// 1100 on its diffuse slot's (0), else its first.
     pub fn diffuse(&self, version: u32) -> u32 {
